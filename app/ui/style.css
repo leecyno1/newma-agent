@@ -61,6 +61,17 @@ article p { margin: 6px 0 12px; white-space: pre-wrap }
 #exportPath { overflow-wrap: anywhere; margin-block: 12px }
 #manifest { overflow: auto; max-height: 48vh; font-size: 12px; margin-top: 16px }
 #details .peer { text-align: left; margin: 0 0 6px; background: var(--mint); display: block }
+#openProject { width: 100%; text-align: left; border: 1px solid #ffffff30; margin: 6px 0 }
+#editDialog { width: min(540px, 94vw); max-height: 90vh; overflow: auto }
+#scope { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere }
+#assignments article { padding: 12px 14px; margin: 10px 0 }
+#assignments pre, #original { margin: 8px 0 16px; padding: 10px; background: #f5f6f0; font-size: 13px; border-radius: 8px }
+#assignments pre { max-height: 145px; overflow: auto }
+#assignments summary { cursor: pointer; font-size: 13px; overflow-wrap: anywhere }
+#assignments button { flex-shrink: 0 }
+#overlap { color: #845407; margin-bottom: 8px }
+#comparison strong { font-size: 12px; color: var(--green) }
+#output { overflow-wrap: anywhere }
 #reply span { min-width: 0; overflow-wrap: anywhere }
 #reply button { flex-shrink: 0 }
 #resultActions { flex-wrap: wrap; justify-content: flex-start; gap: 0; padding-inline: 10px }

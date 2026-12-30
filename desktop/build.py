@@ -13,7 +13,8 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ["app/agents.py", "app/workspace.py", "app/server.py", "app/bundles.py",
+FILES = ["app/agents.py", "app/workspace.py", "app/server.py", "app/bundles.py", "app/linked.py",
+         "desktop/preload.cjs",
          "app/ui/index.html", "app/ui/style.css", "app/ui/app.js", "desktop/main.cjs", "LICENSE"]
 
 

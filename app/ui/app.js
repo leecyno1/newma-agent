@@ -58,7 +58,8 @@ function switchProject(key) {
   state = selected = current = parent = request = transfer = null;
   tab = "tasks";
   search = "";
-  $("folder").hidden = $("files").hidden = true;
+  $("folder").hidden = $("files").hidden = $("comparison").hidden = true;
+  $("original").textContent = "";
   $("title").textContent = "项目对话";
   $("count").textContent = "";
   showTab(tab);
@@ -74,9 +75,18 @@ function controls() {
     el.disabled = busy || !project || !state;
   }
   $("newProject").disabled = busy;
+  $("openProject").hidden = !window.newmaFiles || !state?.desktop;
+  $("openProject").disabled = busy;
+  const linked = state?.projects.find(p => p.id === project)?.linked;
+  $("assign").hidden = !window.newmaFiles || !linked || !!parent || !!transfer;
+  $("assign").disabled = busy;
+  const editingFiles = state?.agents.some(a => checked.has(a.id) && a.engine === "replace");
+  $("send").hidden = !!editingFiles && !$("assign").hidden;
+  $("assign").classList.toggle("primary", $("send").hidden);
+  $("example").hidden = !!linked;
   $("newAgent").disabled = busy || !project || !state;
   $("reply").hidden = !parent && !transfer;
-  $("send").disabled = busy || !state || !checked.size || !$("prompt").value.trim();
+  $("send").disabled = $("send").hidden || busy || !state || !checked.size || !$("prompt").value.trim();
   $("send").textContent = checked.size ? "发送 · " + checked.size : "发送";
   $("example").disabled = busy;
   $("prompt").readOnly = busy;
@@ -261,7 +271,8 @@ function roster() {
       if (project === item.id && state) remember();
     }, "folder");
     row.setAttribute("aria-pressed", item.id === project);
-    row.append(node("span", item.name, "clip"));
+    if (item.id === project && state.directory) row.title = state.directory;
+    row.append(node("span", item.name + (item.linked ? " ↗" : ""), "clip"));
     if (item.active || item.pending) row.append(node("small", item.active + " 执行 · " + item.pending + " 待批"));
     projectList.append(row);
   }
@@ -269,6 +280,7 @@ function roster() {
   $("legacy").hidden = !state.desktop;
   $("folder").hidden = !project || !state.desktop;
   $("folder").href = "/folder/" + project;
+  $("folder").textContent = state.projects.find(p => p.id === project)?.linked ? "交付目录" : "打开文件夹";
   const all = members();
   for (const id of checked) {
     if (!all.some(a => a.id === id)) checked.delete(id);
@@ -282,7 +294,8 @@ function roster() {
     const input = node("input");
     input.type = "checkbox";
     input.checked = checked.has(agent.id);
-    input.disabled = !!parent || (!!transfer && state.engines[agent.engine].local);
+    input.disabled = !!parent || (!!transfer && state.engines[agent.engine].local)
+      || (agent.engine === "replace" && !window.newmaFiles);
     input.onchange = () => {
       if (input.checked && checked.size >= 4) {
         input.checked = false;
@@ -393,6 +406,8 @@ function inspect(job) {
   box.replaceChildren();
   $("source").textContent = "";
   $("output").textContent = "";
+  $("comparison").hidden = !job?.edit;
+  $("original").textContent = job?.edit?.original || "";
   $("copy").hidden = !job?.output;
   $("resultActions").hidden = job?.status !== "saved";
   if (!job) {
@@ -404,11 +419,11 @@ function inspect(job) {
   $("transfer").hidden = !state.agents.some(a => !state.engines[a.engine].local);
   const configured = state.agents.find(agent => agent.id === job.agent);
   $("follow").hidden = engine.local || configured?.engine !== job.engine;
-  $("source").textContent = job.name + " · " + engine.label;
+  $("source").textContent = job.name + " · " + (job.edit?.filename || engine.label);
   $("output").textContent = job.output || job.error || labels[job.status];
   const info = node("details");
   info.append(node("summary", "任务与配置快照"), node("pre",
-    [job.prompt, job.role, job.model, job.id].filter(Boolean).join("\n\n")));
+    [job.prompt, job.edit?.instruction, job.role, job.model, job.id].filter(Boolean).join("\n\n")));
   const siblings = state.jobs.filter(j => j.batch === job.batch);
   if (siblings.length > 1) {
     box.append(node("p", "同一任务 · " + siblings.length + " 位参与者"));
@@ -421,7 +436,8 @@ function inspect(job) {
   box.append(node("strong", job.name), info);
   if (job.transfer) box.append(button("查看转交来源", () => choose(job.transfer)));
   for (const origin of [job.parent, job.retry_of].filter(Boolean)) {
-    box.append(button(origin === job.parent ? "查看上轮对话" : "查看原任务", () => choose(origin)));
+    const label = job.edit && origin === job.parent ? "查看恢复来源" : "查看上轮对话";
+    box.append(button(origin === job.parent ? label : "查看原任务", () => choose(origin)));
   }
   const steps = node("div");
   for (const [name, date] of [["已提交", job.created], ["开始执行", job.started],
@@ -446,6 +462,21 @@ function inspect(job) {
           id: job.id, request: crypto.randomUUID(), revisions: revisions(new Set([agent.id]))
         }), "primary"));
     }
+  }
+  if (job.edit) {
+    const location = node("details");
+    location.append(node("summary", "项目位置"), node("code", state.directory));
+    box.append(node("h2", job.saved ? "已写回项目" : "项目原文件"), location,
+      node("code", job.edit.filename), node("p", "原文 SHA-256"),
+      node("code", job.edit.version.split(":").at(-1)));
+    if (job.status === "saved") box.append(button("生成恢复提案", () => run("restore")));
+    if (job.status === "pending") {
+      const decide = action => mutate(action, {project: job.project, id: job.id, filename: job.filename,
+        decision: job.decision, digest: job.digest, base: job.edit.version});
+      box.append(button("批准并写回", () => decide("approve"), "primary"),
+        button("拒绝修改", () => decide("reject"), "danger"));
+    }
+    return;
   }
   if (["pending", "saved"].includes(job.status)) {
     box.append(node("h2", job.saved ? "交付文件" : "保存预览全文？"),
@@ -541,6 +572,7 @@ async function mutate(action, fields) {
     if (result.job) {
       selected = result.job;
       if (action === "dispatch") {
+        if (fields.assignments) $("editDialog").close();
         $("prompt").value = "";
         request = null;
         endReply();
@@ -560,9 +592,12 @@ function editAgent(agent) {
   editing = agent;
   $("agentTitle").textContent = editing ? "编辑 Agent" : "添加 Agent";
   $("agentName").value = agent?.name || "";
-  $("engine").replaceChildren(...Object.entries(state.engines).filter(([key]) => key !== "text").map(([key, item]) =>
+  const canEdit = state.directory && window.newmaFiles;
+  const choices = Object.entries(state.engines).filter(([key]) =>
+    key !== "text" && (key !== "replace" || canEdit || agent?.engine === key));
+  $("engine").replaceChildren(...choices.map(([key, item]) =>
     new Option(item.label + (item.available ? "" : " · 未检测到 CLI"), key)));
-  $("engine").value = agent?.engine || Object.keys(state.engines).find(key => state.engines[key].available);
+  $("engine").value = agent?.engine || choices.find(([, item]) => item.available)[0];
   $("role").value = agent?.role || "";
   $("model").value = agent?.model || "";
   $("engine").onchange();
@@ -572,6 +607,10 @@ function editAgent(agent) {
 $("engine").onchange = () => {
   const local = state.engines[$("engine").value].local;
   $("settings").hidden = local;
+  if ($("engine").value === "replace") {
+    $("notice").textContent = "在已关联的项目中点「文件分工」，按「原文 => 新文」离线替换匹配文本。";
+    return;
+  }
   $("notice").textContent = local ? "离线工具，按固定规则处理带表头的 CSV，不调用模型。" :
     "发送即通过本机 CLI 调用模型，可能计费。请先完成 CLI 登录。保存文件需要另行批准。";
 };
@@ -593,6 +632,89 @@ $("agentForm").onsubmit = e => {
   if (!$("settings").hidden) Object.assign(fields, {model: $("model").value, role: $("role").value});
   mutate("agent", fields);
 };
+$("openProject").onclick = async () => {
+  if (busy) return;
+  busy = true;
+  sequence++;
+  controls();
+  try {
+    const choice = await window.newmaFiles.open();
+    if (choice.error) return message(choice.error);
+    if (!choice.project) return;
+    switchProject(choice.project);
+    await refresh();
+  } catch {
+    message("打开项目失败，请检查本机工作台连接。");
+  } finally {
+    busy = false;
+    controls();
+  }
+};
+
+$("assign").onclick = () => {
+  if (busy || !state) return;
+  const targets = members().filter(a => checked.has(a.id));
+  if (!targets.length) return message("请先勾选参与编辑的成员");
+  if (targets.some(a => a.plugin || (state.engines[a.engine].local && a.engine !== "replace"))) {
+    return message("文件分工支持 Qoder、Codex 和本机文本替换。请重新选择成员。");
+  }
+  const prompt = $("prompt").value.trim() || "按各自分工编辑文件";
+  const rosterRevision = revisions(checked);
+  const chosen = {};
+  const dialog = $("editDialog");
+  $("scope").textContent = $("title").textContent + " · " + prompt;
+  $("assignments").replaceChildren();
+  $("overlap").hidden = true;
+  for (const agent of targets) {
+    const entry = node("article");
+    const line = node("div", null, "line");
+    const assignment = node("input");
+    const preview = node("details");
+    const local = agent.engine === "replace";
+    assignment.setAttribute("aria-label", agent.name + " 的分工");
+    assignment.placeholder = local ? "原文 => 新文（替换全部匹配项）" : "单独分工，留空沿用对话任务";
+    assignment.maxLength = 2400;
+    const pick = button("选择文件", async () => {
+      pick.disabled = true;
+      try {
+        const file = await window.newmaFiles.pick(project);
+        if (!entry.isConnected || !dialog.open) return;
+        if (file.error) return message(file.error);
+        if (!file.ticket) return;
+        chosen[agent.id] = {ticket: file.ticket, version: file.version, assignment};
+        preview.replaceChildren(node("summary", file.filename + " · 查看原文"), node("pre", file.original));
+        pick.textContent = "重新选择";
+        const versions = Object.values(chosen).map(f => f.version);
+        $("overlap").hidden = new Set(versions).size === versions.length;
+      } catch {
+        message("无法读取文件，请检查连接后重试。");
+      } finally {
+        pick.disabled = false;
+      }
+    });
+    line.append(node("strong", agent.name + " · " + state.engines[agent.engine].label, "clip"), pick);
+    entry.append(line, preview, assignment);
+    $("assignments").append(entry);
+  }
+  $("editForm").onsubmit = event => {
+    event.preventDefault();
+    if (targets.some(a => !chosen[a.id])) return message("请为每位成员选择文件");
+    const assignments = {};
+    for (const [id, file] of Object.entries(chosen)) {
+      assignments[id] = {ticket: file.ticket, instruction: file.assignment.value};
+    }
+    const fields = {agents: targets.map(a => a.id), revisions: rosterRevision, prompt, assignments};
+    sendBatch(fields);
+  };
+  dialog.showModal();
+};
+
+function sendBatch(fields) {
+  const key = JSON.stringify(fields);
+  if (request?.key !== key) request = {key, id: crypto.randomUUID()};
+  mutate("dispatch", {...fields, request: request.id});
+}
+
 $("prompt").oninput = controls;
 $("example").onclick = () => {
   $("prompt").value = "item,units\nA,4\nB,7\nA,4\nC,";
@@ -601,12 +723,11 @@ $("example").onclick = () => {
 };
 $("compose").onsubmit = e => {
   e.preventDefault();
+  if ($("send").hidden) return $("assign").click();
   if ($("send").disabled) return;
   const fields = {agents: [...checked], revisions: revisions(checked), prompt: $("prompt").value, parent,
     transfer: transfer?.id, sourceDigest: transfer?.digest};
-  const key = JSON.stringify(fields);
-  if (request?.key !== key) request = {key, id: crypto.randomUUID()};
-  mutate("dispatch", {...fields, request: request.id});
+  sendBatch(fields);
 };
 $("prompt").onkeydown = event => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") $("compose").requestSubmit();

@@ -1,5 +1,5 @@
 "use strict";
-const {app, BrowserWindow, dialog, Menu, shell} = require("electron");
+const {app, BrowserWindow, dialog, ipcMain, Menu, shell} = require("electron");
 const {spawn, execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -69,15 +69,61 @@ function warn() {
   if (win && !test) dialog.showMessageBox(win, {message: "打开失败，请核对应用或目录。"});
 }
 
-function workspace(link) {
+function installPicker(contents, origin, lines) {
+  let choosing = false;
+  function request(message) {
+    return new Promise((resolve, reject) => {
+      const closed = () => reject(Error("本机工作台已停止"));
+      lines.once("close", closed);
+      lines.once("line", line => {
+        lines.off("close", closed);
+        try {
+          resolve(JSON.parse(line));
+        } catch {
+          reject(Error("本机响应异常"));
+        }
+      });
+      service.stdin.write(JSON.stringify(message) + "\n");
+    });
+  }
+
+  async function choose(event, project) {
+    if (choosing || event.sender !== contents || event.senderFrame !== contents.mainFrame ||
+        new URL(contents.getURL()).origin !== origin) return {error: "无法使用文件选择器"};
+    choosing = true;
+    try {
+      const options = {title: "打开已有项目文件夹", properties: ["openDirectory", "noResolveAliases"]};
+      if (project !== null) {
+        if (typeof project !== "string" || !/^[0-9a-f]{32}$/.test(project)) return {error: "项目无效"};
+        const folder = await request({action: "folder", project});
+        if (folder.error) return folder;
+        options.defaultPath = folder.path;
+        options.title = "选择项目内要编辑的 UTF-8 文件";
+        options.properties = ["openFile", "noResolveAliases"];
+      }
+      const choice = await dialog.showOpenDialog(win, options);
+      if (choice.canceled || !choice.filePaths.length) return {};
+      return await request({action: project === null ? "open" : "pick", project, path: choice.filePaths[0]});
+    } catch {
+      return {error: "无法读取所选项目，请检查工作台连接与权限"};
+    } finally {
+      choosing = false;
+    }
+  }
+  ipcMain.handle("choose-project", event => choose(event, null));
+  ipcMain.handle("choose-file", (event, project) => choose(event, project));
+}
+
+function workspace(link, lines) {
   const origin = new URL(link).origin;
   win = new BrowserWindow({
     width: 1460, height: 910, minWidth: 1100, minHeight: 680, show: false,
     focusable: !test, backgroundColor: "#fbfbf6", title: "Newma",
-    webPreferences: {sandbox: true, contextIsolation: true, nodeIntegration: false,
+    webPreferences: {preload: path.join(__dirname, "desktop/preload.cjs"), sandbox: true, contextIsolation: true, nodeIntegration: false,
       webviewTag: false, backgroundThrottling: !test, partition: "newma-local"}
   });
   const contents = win.webContents;
+  installPicker(contents, origin, lines);
   contents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   contents.session.setPermissionCheckHandler(() => false);
   contents.setWindowOpenHandler(({url}) => {
@@ -111,7 +157,7 @@ function start() {
   lines.once("line", line => {
     clearTimeout(startup);
     if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#[\w-]{43}$/.test(line)) return fail("启动响应异常。");
-    if (!quitting) workspace(line);
+    if (!quitting) workspace(line, lines);
   });
   service.on("error", () => fail("请准备 Python 3.9 或更高版本。"));
   service.on("close", () => {

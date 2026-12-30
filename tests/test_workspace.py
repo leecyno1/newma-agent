@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import linked
 from server import Server
 from workspace import Workspace, uid
 
@@ -318,6 +319,190 @@ class PlatformTests(unittest.TestCase):
         with closing(sqlite3.connect(backup / "workspace.db")) as db:
             self.assertEqual(db.execute("SELECT status FROM jobs").fetchone(), ("saved",))
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='plugins'").fetchone())
+
+    def external(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.project = self.ws.open_folder(str(root))["project"]
+        self.alice = self.call("agent", name="Alice", engine="replace")["agent"]
+        self.bob = self.call("agent", name="Bob", engine="replace")["agent"]
+        self.file = root / "doc" / "notes.md"
+        self.file.parent.mkdir()
+        self.file.write_bytes(b"alpha\r\n")
+        return root
+
+    def draft(self, agent, path, instruction="alpha => bravo"):
+        file = self.ws.pick_file(self.project, str(path))
+        return {agent: dict(ticket=file["ticket"], instruction=instruction)}
+
+    def proposals(self, assignments):
+        first = self.send("Update", agents=list(assignments), assignments=assignments)
+        batch = self.call("detail", id=first)["batch"]
+        return [self.wait(j["id"]) for j in reversed(self.call("state")["jobs"]) if j["batch"] == batch]
+
+    def approve_edit(self, job):
+        self.call("approve", **self.decision(job), base=job["edit"]["version"])
+
+    def test_folder_concurrent_conflict_reopen_and_restore(self):
+        root = self.external()
+        first, second = self.proposals({**self.draft(self.alice, self.file),
+                                        **self.draft(self.bob, self.file, "alpha => delta")})
+        self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
+        with self.assertRaises(ValueError):
+            self.call("approve", **self.decision(first), base="wrong")
+        with self.assertRaises(ValueError):
+            self.call("rename", **self.decision(first), name="elsewhere", base=first["edit"]["version"])
+        self.approve_edit(first)
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
+        self.restart()
+        self.assertEqual(self.project, self.ws.open_folder(str(root))["project"])
+        self.assertEqual(self.call("read", id=first["id"])["content"], "bravo\r\n")
+        self.approve_edit(second)
+        self.assertIn("冲突", self.wait(second["id"])["error"])
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
+        undo = self.call("restore", id=first["id"])["job"]
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
+        self.approve_edit(self.wait(undo))
+        self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+        self.approve_edit(self.wait(second["id"]))
+        self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
+
+    def test_external_editor_and_grant_boundary(self):
+        root = self.external()
+        other = self.call("project", name="Other")["project"]
+        for invalid in (root.parent, self.root, self.file.parent):
+            with self.assertRaises(ValueError):
+                self.ws.open_folder(str(invalid))
+        link = root / "link"
+        link.symlink_to(self.file.parent)
+        for invalid in (link / self.file.name, self.root / "workspace.db", root / ".env"):
+            with self.assertRaises((ValueError, OSError)):
+                self.ws.pick_file(self.project, str(invalid))
+        with self.assertRaises(ValueError):
+            self.call("open_folder", path=str(root))
+        grant = self.draft(self.alice, self.file)
+        with self.assertRaises(ValueError):
+            self.send(project=other, agents=[self.alice], assignments=grant)
+        self.file.write_text("edited")
+        with self.assertRaises(ValueError):
+            self.proposals(grant)
+        self.file.write_text("alpha")
+        job, = self.proposals(self.draft(self.alice, self.file))
+        self.file.write_text("outside edit")
+        self.approve_edit(job)
+        self.assertEqual(self.file.read_text(), "outside edit")
+        conflict = self.wait(job["id"])
+        self.assertIn("冲突", conflict["error"])
+        self.call("reject", **self.decision(conflict), base=conflict["edit"]["version"])
+        self.restart()
+        self.wait(job["id"], "rejected")
+        self.assertEqual(self.file.read_text(), "outside edit")
+
+    def test_file_assignment_isolated_and_saved_once(self):
+        root = self.external()
+        other = root / "notes.md"
+        other.write_text("second")
+        one, two = self.proposals({**self.draft(self.alice, self.file),
+                                   **self.draft(self.bob, other, "second => updated")})
+        self.assertNotIn("second", one["output"])
+        self.assertEqual(two["output"], "updated")
+        self.approve_edit(one)
+        self.approve_edit(two)
+        with self.ws.db:
+            self.ws.db.execute("UPDATE jobs SET status='saving' WHERE id=?", (one["id"],))
+        stamp = self.file.stat().st_ino
+        self.restart()
+        self.wait(one["id"], "saved")
+        self.assertEqual(stamp, self.file.stat().st_ino)
+        other.write_text("next revision")
+        with self.assertRaises(ValueError):
+            self.call("restore", id=two["id"])
+        self.assertEqual(other.read_text(), "next revision")
+
+    def test_staging_path_replaced_before_swap(self):
+        self.external()
+        job, = self.proposals(self.draft(self.alice, self.file))
+        folder = self.ws.linked_folder(self.project)
+
+        def replace_stage(_version):
+            stage, = self.file.parent.glob(".newma-*")
+            stage.unlink()
+            stage.write_bytes(b"outside")
+
+        with self.assertRaises(ValueError):
+            linked.apply(folder, job["edit"], job["output"], replace_stage)
+        self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
+        self.assertEqual([p.read_bytes() for p in self.file.parent.glob(".newma-*")], [b"outside"])
+
+    def test_writer_in_swap_window_and_retry(self):
+        self.external()
+        job, = self.proposals(self.draft(self.alice, self.file))
+        swap = linked.exchange
+        first = True
+
+        def change_then_swap(fd, stage, name):
+            nonlocal first
+            if first:
+                first = False
+                self.file.write_bytes(b"other writer")
+            swap(fd, stage, name)
+
+        with patch("linked.exchange", change_then_swap):
+            self.approve_edit(job)
+        conflict = self.wait(job["id"])
+        self.assertIn("冲突", conflict["error"])
+        self.assertEqual(self.file.read_bytes(), b"other writer")
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+        with self.assertRaises(ValueError):
+            self.approve_edit(job)
+        new, = self.proposals(self.draft(self.alice, self.file, "writer => author"))
+        with patch("linked.exchange", side_effect=OSError("unavailable")):
+            self.approve_edit(new)
+        self.assertEqual(self.file.read_bytes(), b"other writer")
+        self.approve_edit(self.wait(new["id"]))
+        self.assertEqual(self.file.read_bytes(), b"other author")
+
+    def test_reparented_folder_cannot_cross_projects(self):
+        root = self.external()
+        with tempfile.TemporaryDirectory() as tmp:
+            second = Path(tmp).resolve() / "second"
+            second.mkdir()
+            (second / "notes.md").write_text("other project")
+            self.ws.open_folder(str(second))
+            moved = root / "moved"
+            second.rename(moved)
+            with self.assertRaises(ValueError):
+                self.draft(self.alice, moved / "notes.md")
+            with self.assertRaises(ValueError):
+                self.ws.open_folder(str(moved))
+        other = root / "other"
+        other.write_text("other")
+        job, = self.proposals(self.draft(self.alice, self.file))
+        self.file.unlink()
+        self.file.symlink_to(other)
+        self.approve_edit(job)
+        self.wait(job["id"])
+        self.assertEqual(other.read_text(), "other")
+
+    def test_edit_retry_and_ticket_scope(self):
+        self.external()
+        other = self.call("project", name="Other")["project"]
+        grant = self.draft(self.alice, self.file)
+        with patch("agents.run", side_effect=OSError("interrupted")):
+            failed = self.send("Update", agents=[self.alice], assignments=grant)
+            self.wait(failed, "failed")
+        with self.assertRaises(ValueError):
+            self.send("Again", agents=[self.alice], assignments=grant)
+        retry = self.call("retry", id=failed, request=uid())["job"]
+        self.assertEqual(retry, self.call("retry", id=failed, request=uid())["job"])
+        job = self.wait(retry)
+        with self.assertRaises(ValueError):
+            self.call("approve", project=other, **self.decision(job), base=job["edit"]["version"])
+        self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
+        self.approve_edit(job)
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
 
     def test_exclusive_owner(self):
         self.assertRaises(ValueError, Workspace, self.root)

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import agents
 import bundles
+import linked
 
 
 def uid():
@@ -69,6 +70,7 @@ class Workspace:
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.active = {}
+        self.picks = {}
         try:
             path = self.root / "workspace.db"
             if path.is_symlink():
@@ -82,7 +84,7 @@ class Workspace:
             self.owner.close()
             raise
 
-    def backup_legacy(self):
+    def backup_legacy(self, version):
         # Keep the old database and its deliveries together, before any schema or recovery writes.
         with tempfile.TemporaryDirectory(dir=self.root, prefix=".upgrade-") as stage:
             snapshot = Path(stage) / "snapshot"
@@ -107,12 +109,14 @@ class Workspace:
                     raise ValueError("升级前备份校验失败")
             finally:
                 backup.close()
-            snapshot.rename(self.root / ("backup-v0.1-" + uid()))
+            snapshot.rename(self.root / (f"backup-v{version}-" + uid()))
 
     def initialize(self):
         tables = {r["name"] for r in self.rows("SELECT name FROM sqlite_master WHERE type='table'")}
         if "jobs" in tables and "plugins" not in tables:
-            self.backup_legacy()
+            self.backup_legacy("0.1")
+        elif "jobs" in tables and "folders" not in tables:
+            self.backup_legacy("0.2")
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT UNIQUE);
@@ -139,6 +143,14 @@ class Workspace:
             CREATE TABLE IF NOT EXISTS recipes(
               project TEXT REFERENCES projects, digest TEXT, name TEXT, manifest TEXT,
               enabled INTEGER NOT NULL, PRIMARY KEY(project,digest)
+            );
+            CREATE TABLE IF NOT EXISTS folders(
+              project TEXT PRIMARY KEY REFERENCES projects, path TEXT UNIQUE,
+              device INTEGER, inode INTEGER, UNIQUE(device,inode)
+            );
+            CREATE TABLE IF NOT EXISTS edits(
+              job TEXT PRIMARY KEY REFERENCES jobs, filename TEXT, original TEXT,
+              version TEXT, instruction TEXT, published TEXT
             );
             CREATE TABLE IF NOT EXISTS transfers(
               job TEXT PRIMARY KEY REFERENCES jobs, source TEXT REFERENCES jobs
@@ -171,8 +183,113 @@ class Workspace:
         private_dir(folder)
         return folder
 
+    def open_folder(self, path):
+        # Called only by the desktop pipe, never by the public JSON API.
+        with self.lock, self.db:
+            info = linked.directory(path)
+            root = Path(info["path"])
+            private = self.root.resolve()
+            root_id = (info["device"], info["inode"])
+            parents = linked.ancestors(root)
+            if linked.identity(private.stat()) in parents | {root_id} or root_id in linked.ancestors(private):
+                raise ValueError("请将项目与工作台数据目录分开")
+            for other in self.rows("SELECT * FROM folders"):
+                existing = Path(other["path"])
+                existing_id = (other["device"], other["inode"])
+                if root == existing and root_id == existing_id:
+                    key = other["project"]
+                    last = self.rows("SELECT job FROM selections WHERE project=?", (key,))
+                    self.select(key, last[0]["job"] if last else None)
+                    return {"project": key}
+                if (existing_id in parents | {root_id} or root == existing or root in existing.parents
+                        or existing in root.parents or existing.exists() and root_id in linked.ancestors(existing)):
+                    raise ValueError("该目录与已关联项目重叠或已被替换")
+            key = uid()
+            title = text(root.name[:42], 42)
+            name = title
+            suffix = 1
+            while self.rows("SELECT id FROM projects WHERE name=?", (name,)):
+                suffix += 1
+                name = f"{title} ({suffix})"
+            self.db.execute("INSERT INTO projects VALUES (?,?)", (key, name))
+            self.db.execute("INSERT INTO folders VALUES (?,?,?,?)",
+                            (key, str(root), info["device"], info["inode"]))
+            self.folder(key)
+            self.select(key, None)
+            return {"project": key}
+
+    def linked_folder(self, project):
+        folder = self.one("SELECT * FROM folders WHERE project=?", (project,))
+        others = self.rows("SELECT device,inode FROM folders WHERE project<>?", (project,))
+        folder["excluded"] = {(row["device"], row["inode"]) for row in others}
+        folder["excluded"].add(linked.identity(self.root.stat()))
+        return folder
+
+    def pick_file(self, project, path):
+        with self.lock:
+            folder = self.linked_folder(project)
+            file = linked.snapshot(folder, linked.relative(folder, path))
+            ticket = uid()
+            self.picks[ticket] = (project, file)
+            if len(self.picks) > 32:
+                self.picks.pop(next(iter(self.picks)))
+            return dict(ticket=ticket, **file)
+
+    def edit(self, key):
+        rows = self.rows("SELECT * FROM edits WHERE job=?", (key,))
+        return rows[0] if rows else None
+
+    def assignment(self, project, item):
+        if not isinstance(item, dict):
+            raise ValueError("请为每位成员选择文件")
+        owner, file = self.picks.get(item["ticket"], (None, None))
+        if owner != project:
+            raise ValueError("文件选择已失效，请在当前项目重新选取")
+        if linked.snapshot(self.linked_folder(project), file["filename"]) != file:
+            raise ValueError(linked.CONFLICT)
+        return dict(file, instruction=text(item.get("instruction", ""), 2400, False))
+
+    def attach(self, key, edit):
+        self.db.execute("""INSERT INTO edits(job,filename,original,version,instruction)
+                           VALUES (?,?,?,?,?)""",
+                        (key, edit["filename"], edit["original"], edit["version"], edit["instruction"]))
+
+    def restore(self, job, edit):
+        self.read_file(job)
+        key = uid()
+        with self.db:
+            self.db.execute("""INSERT INTO jobs
+                (id,project,agent,name,engine,model,role,prompt,context,batch,status,created,
+                 parent,filename,output,digest,decision)
+                VALUES (?,?,?,?,?,'','','恢复编辑前版本','',?,'pending',?,?,?,?,?,?)""",
+                (key, job["project"], job["agent"], job["name"], job["engine"], uid(), now(), job["id"],
+                 edit["filename"], edit["original"], digest(edit["original"]), uid()))
+            self.attach(key, dict(filename=edit["filename"], original=job["output"],
+                                  version=edit["published"], instruction="恢复编辑前版本"))
+            self.select(job["project"], key)
+        return {"job": key}
+
+    def publish_edit(self, job, edit, recover):
+        def record(version):
+            with self.db:
+                self.db.execute("UPDATE edits SET published=? WHERE job=?", (version, job["id"]))
+
+        try:
+            if not recover:
+                linked.apply(self.linked_folder(job["project"]), edit, job["output"], record)
+            self.read_file(job)
+        except (OSError, ValueError) as exc:
+            error = str(exc) if isinstance(exc, ValueError) else "文件冲突或无法写入，请核对目录及文件权限。"
+            with self.db:
+                self.db.execute("UPDATE jobs SET status='pending',decision=?,error=? WHERE id=?",
+                                (uid(), error, job["id"]))
+            return
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='saved',saved=?,error='' WHERE id=?",
+                            (now(), job["id"]))
+
     def state(self, project):
-        projects = self.rows("""SELECT p.*,
+        projects = self.rows("""SELECT p.*, EXISTS(SELECT 1 FROM folders WHERE project=p.id) linked,
                         (SELECT count(*) FROM jobs WHERE project=p.id AND status IN ('queued','running')) active,
                         (SELECT count(*) FROM jobs WHERE project=p.id AND status='pending') pending
                         FROM projects p ORDER BY p.rowid""")
@@ -194,7 +311,9 @@ class Workspace:
                             batch,parent,retry_of,status,substr(output,1,280) preview,
                             error,created,started,ended,filename,digest,decision,saved
                             FROM jobs WHERE project=? ORDER BY rowid DESC""", (project,))
+        linked_path = self.rows("SELECT path FROM folders WHERE project=?", (project,))
         return dict(projects=projects, project=project, agents=roster, jobs=jobs, plugins=catalog,
+                    directory=linked_path[0]["path"] if linked_path else None,
                     recipes=recipes, selected=selection[0]["job"] if selection else None,
                     engines=agents.engines())
 
@@ -294,11 +413,16 @@ class Workspace:
                 return self.configure(project, data)
             if action == "dispatch":
                 return self.dispatch(project, data)
+            if "id" not in data:
+                raise ValueError("未知操作或缺少任务标识")
             job = self.job(project, data["id"])
             if action == "detail":
                 origin = self.rows("SELECT source FROM transfers WHERE job=?", (job["id"],))
+                job["edit"] = self.edit(job["id"])
                 job["transfer"] = origin[0]["source"] if origin else None
                 return {k: v for k, v in job.items() if k != "context"}
+            if action == "restore" and job["status"] == "saved" and self.edit(job["id"]):
+                return self.restore(job, self.edit(job["id"]))
             if action == "read" and job["status"] == "saved":
                 return {"content": self.read_file(job)}
             if action == "retry" and job["status"] in ("failed", "interrupted", "canceled"):
@@ -315,6 +439,10 @@ class Workspace:
                         or job["digest"] != digest(job["output"])
                         or job["filename"] != data["filename"]):
                     raise ValueError("审批内容已变化，请刷新")
+                edit = self.edit(job["id"])
+                if edit and (action == "rename" or edit["filename"] != job["filename"]
+                             or edit["version"] != data.get("base")):
+                    raise ValueError("编辑目标或原文版本不一致")
                 if action == "rename":
                     name = text(data["name"], 72)
                     if len(name.encode()) > 251 or not re.fullmatch(r"[\w-][\w -]*", name):
@@ -338,8 +466,10 @@ class Workspace:
         role = text(data.get("role", ""), 2400, False)
         if engine not in agents.ENGINES or engine == "text" or (model and not re.fullmatch(r"[\w][\w./:-]*", model)):
             raise ValueError("未知执行器或模型名称无效")
+        if engine == "replace" and not self.rows("SELECT 1 FROM folders WHERE project=?", (project,)):
+            raise ValueError("请在已关联文件夹的项目中使用本机文本替换")
         if not agents.ENGINES[engine][1] and (model or role):
-            raise ValueError("本机 CSV 工具不使用模型或角色")
+            raise ValueError("本机工具不使用模型或角色")
         values = (text(data["name"], 40), engine, model, role)
         if values[0].startswith("插件 · "):
             raise ValueError("请另选机器人名称")
@@ -392,6 +522,10 @@ class Workspace:
         revisions = data.get("revisions")
         if revisions is not None and not isinstance(revisions, dict):
             raise ValueError("成员配置无效")
+        assignments = data.get("assignments")
+        if assignments is not None and (retry or parent or transfer or not isinstance(assignments, dict)
+                                        or set(assignments) != set(targets)):
+            raise ValueError("文件分工必须与本次成员一致，请单独发起编辑任务")
         keys = []
         with self.db:
             for target in targets:
@@ -408,17 +542,34 @@ class Workspace:
                     raise ValueError("请使用模型机器人继续对话")
                 if parent and agent["engine"] != self.job(project, parent)["engine"]:
                     raise ValueError("执行器已变更，请恢复原执行器或另发新任务。")
+                edit = self.edit(retry["id"]) if retry else None
+                if assignments:
+                    edit = self.assignment(project, assignments[target])
+                if edit:
+                    if installed or agent["engine"] not in ("codex", "qoder", "replace"):
+                        raise ValueError("请为编辑任务选择模型或本机文本替换工具")
+                    if retry and (agent["engine"] != retry["engine"] or
+                                  linked.snapshot(self.linked_folder(project), edit["filename"])["version"]
+                                  != edit["version"]):
+                        raise ValueError("文件或执行器已变化，请重新分工")
+                elif agent["engine"] == "replace":
+                    raise ValueError("本机文本替换需要先选择文件分工")
                 key = uid()
                 self.db.execute("""INSERT INTO jobs
                     (id,project,agent,name,engine,model,role,prompt,context,batch,parent,retry_of,status,created)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'queued',?)""",
                     (key, project, target, agent["name"], agent["engine"], agent["model"],
                      agent["role"], prompt, context, request_id, parent, retry and retry["id"], now()))
+                if edit:
+                    self.attach(key, edit)
                 if transfer:
                     self.db.execute("INSERT INTO transfers VALUES (?,?)", (key, transfer))
                 keys.append(key)
             self.db.execute("INSERT INTO requests VALUES (?,?,?)", (request_id, project, keys[0]))
             self.select(project, keys[0])
+        if assignments:
+            for item in assignments.values():
+                self.picks.pop(item["ticket"], None)
         for key in keys:
             self.active[key] = threading.Event()
             self.pool.submit(self.execute, project, key, self.active[key])
@@ -441,6 +592,7 @@ class Workspace:
                     return
                 self.db.execute("UPDATE jobs SET status='running',started=? WHERE id=?", (now(), key))
                 job = self.job(project, key)
+                job["edit"] = self.edit(key)
             with tempfile.TemporaryDirectory(prefix="newma-run-") as folder:
                 agents.run(job, folder, emit, stop)
         except agents.RunError as exc:
@@ -454,10 +606,14 @@ class Workspace:
                     output = self.job(project, key)["output"]
                     if not error and not output.strip():
                         error = "没有收到有效结果"
+                    edit = self.edit(key)
+                    filename = edit["filename"] if edit else key + ".txt"
+                    if edit and not error and (output == edit["original"] or "\0" in output):
+                        error = "没有有效的文本变更"
                     self.db.execute("""UPDATE jobs SET status=?,error=?,ended=?,filename=?,
                                     digest=?,decision=? WHERE id=? AND status='running'""",
                                     ("failed" if error else "pending", error, now(),
-                                     None if error else key + ".txt", digest(output),
+                                     None if error else filename, digest(output),
                                      None if error else uid(), key))
 
     def destination(self, job):
@@ -467,6 +623,12 @@ class Workspace:
         return folder / job["filename"]
 
     def read_file(self, job):
+        edit = self.edit(job["id"])
+        if edit:
+            file = linked.snapshot(self.linked_folder(job["project"]), edit["filename"])
+            if file["version"] != edit["published"] or digest(file["original"]) != job["digest"]:
+                raise ValueError(linked.CONFLICT)
+            return file["original"]
         path = self.destination(job)
         if path.is_symlink() or not path.is_file() or path.stat().st_size > agents.LIMIT * 4:
             raise ValueError("交付文件缺失或类型异常")
@@ -476,6 +638,9 @@ class Workspace:
         return content.decode()
 
     def publish(self, job, recover=False):
+        edit = self.edit(job["id"])
+        if edit:
+            return self.publish_edit(job, edit, recover)
         # Commit intent first. A crash after linking can be reconciled by digest.
         try:
             target = self.destination(job)

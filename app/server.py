@@ -15,7 +15,7 @@ from workspace import Workspace
 UI = Path(__file__).parent / "ui"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -85,6 +85,31 @@ class Server(ThreadingHTTPServer):
         self.workspace = workspace
 
 
+def desktop_pipe(server):
+    # Native selection travels on the inherited pipe, outside the HTTP API.
+    workspace = server.workspace
+    try:
+        for line in sys.stdin.buffer:
+            try:
+                data = json.loads(line)
+                with workspace.lock:
+                    if data["action"] == "open":
+                        result = workspace.open_folder(data["path"])
+                    elif data["action"] == "folder":
+                        result = {"path": workspace.linked_folder(data["project"])["path"]}
+                    elif data["action"] == "pick":
+                        result = workspace.pick_file(data["project"], data["path"])
+                    else:
+                        raise ValueError("未知操作")
+            except (OSError, sqlite3.Error, KeyError, TypeError):
+                result = {"error": "请核对目录、文件类型及访问权限"}
+            except ValueError as exc:
+                result = {"error": str(exc)}
+            print(json.dumps(result), flush=True)
+    finally:
+        server.shutdown()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Newma Agent")
     parser.add_argument("--version", action="version", version=VERSION)
@@ -98,11 +123,7 @@ def main():
     try:
         with Server(workspace, args.port, args.desktop) as server:
             if args.desktop:
-                def watch_parent():
-                    sys.stdin.buffer.read(1)
-                    server.shutdown()
-
-                threading.Thread(target=watch_parent, daemon=True).start()
+                threading.Thread(target=desktop_pipe, args=(server,), daemon=True).start()
             print(f"http://{server.host}/#{server.token}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

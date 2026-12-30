@@ -13,6 +13,7 @@
     <header><b class="brand"><i></i>Newma</b><small id="version"></small></header>
     <div class="side">
       <div class="line"><strong>项目文件夹</strong><button id="newProject" aria-label="新建项目">＋ 新建</button></div>
+      <button id="openProject" hidden>打开已有文件夹…</button>
       <nav id="projects" aria-label="项目文件夹"></nav>
       <nav id="tabs" aria-label="项目内容">
         <button id="tasks">任务对话</button>
@@ -37,13 +38,18 @@
     <form id="compose">
       <div id="reply" hidden><span></span><button type="button" id="clear">结束续聊</button></div>
       <textarea id="prompt" rows="4" maxlength="24000" required aria-label="任务内容" placeholder="给选中的 Agent 分派任务…"></textarea>
-      <div class="line"><button id="example" type="button">填入 CSV 示例</button><button id="send" class="primary">发送</button></div>
+      <div class="line"><button id="example" type="button">填入 CSV 示例</button><button id="assign" type="button" hidden>文件分工</button><button id="send" class="primary">发送</button></div>
     </form>
   </section>
   <section class="result">
     <header><h2>结果预览</h2><button id="copy" hidden>复制全文</button></header>
     <div class="scroll" id="paper">
       <div id="source"></div>
+      <div id="comparison" hidden>
+        <strong>原文</strong>
+        <pre id="original"></pre>
+        <strong>修改后</strong>
+      </div>
       <pre id="output"></pre>
     </div>
     <footer id="resultActions" hidden><button id="read">从磁盘回读</button><button id="transfer">转交</button><button id="follow">继续对话 →</button></footer>
@@ -54,6 +60,16 @@
     <details id="files" hidden></details>
   </section>
 </main>
+<dialog id="editDialog">
+  <form id="editForm">
+    <h2>文件分工</h2>
+    <p id="scope"></p>
+    <div id="assignments"></div>
+    <p id="overlap" hidden>多人编辑同一文件。首份获批后，其他提案须按新版本重新生成。</p>
+    <p>每位成员只收到分给自己的文件全文和任务说明。模型会通过 CLI 发送内容，可能计费。审批后写回原文件。</p>
+    <div class="buttons"><button type="button" data-close>取消</button><button id="submitEdit" class="primary">分派编辑</button></div>
+  </form>
+</dialog>
 <dialog id="renameDialog">
   <form id="renameForm">
     <h2>更改交付文件名</h2>
