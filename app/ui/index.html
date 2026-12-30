@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Newma · 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+  <aside>
+    <header><b class="brand"><i></i>Newma</b></header>
+    <div class="side">
+      <div class="line"><label for="projects">项目</label><button id="newProject" aria-label="新建项目">＋ 新建</button></div>
+      <select id="projects" aria-label="项目"></select>
+      <div class="line team"><strong>Agents</strong><button id="newAgent">＋ 添加</button></div>
+      <div id="agents"></div>
+    </div>
+    <footer><span class="dot"></span><span id="connection" role="status">连接中</span></footer>
+  </aside>
+  <section class="chat">
+    <header><h1 id="title">项目对话</h1><span id="count"></span></header>
+    <div class="scroll" id="history" aria-label="任务历史"></div>
+    <form id="compose">
+      <div id="reply" hidden><span></span><button type="button" id="clear">结束续聊</button></div>
+      <textarea id="prompt" rows="4" maxlength="24000" required aria-label="任务内容" placeholder="给选中的 Agent 分派任务…"></textarea>
+      <div class="line"><button id="example" type="button">填入 CSV 示例</button><button id="send" class="primary">发送</button></div>
+    </form>
+  </section>
+  <section class="result">
+    <header><h2>结果预览</h2><button id="copy" hidden>复制全文</button></header>
+    <div class="scroll" id="paper">
+      <div id="source"></div>
+      <pre id="output"></pre>
+    </div>
+    <footer id="resultActions" hidden><button id="read">从磁盘回读</button><button id="follow">继续对话 →</button></footer>
+  </section>
+  <section class="inspector">
+    <header><h2>进度与交付</h2></header>
+    <div id="details" class="scroll"></div>
+  </section>
+</main>
+<dialog id="projectDialog">
+  <form id="projectForm">
+    <h2>新建项目</h2>
+    <label>项目名称<input id="projectName" required maxlength="48" autofocus></label>
+    <div class="buttons"><button type="button" data-close>取消</button><button class="primary">创建项目</button></div>
+  </form>
+</dialog>
+<dialog id="agentDialog">
+  <form id="agentForm">
+    <h2 id="agentTitle">添加 Agent</h2>
+    <label>名称<input id="agentName" required maxlength="40" autofocus></label>
+    <label>执行器<select id="engine"></select></label>
+    <div id="settings">
+      <label>角色指令<textarea id="role" rows="3" maxlength="2400" placeholder="说明分工和期望的输出形式"></textarea></label>
+      <label>模型<input id="model" maxlength="96" placeholder="留空使用 CLI 默认模型"></label>
+    </div>
+    <p id="notice"></p>
+    <div class="buttons"><button type="button" data-close>取消</button><button class="primary">保存配置</button></div>
+  </form>
+</dialog>
+<div id="toast" role="alert" hidden></div>
+</body>
+</html>

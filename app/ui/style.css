@@ -1,0 +1,94 @@
+:root {
+  font: 14px/1.6 "DM Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  color: #1d342e;
+  --forest: #123e34;
+  --green: #17674f;
+  --muted: #63756f;
+  --line: #dfe5df;
+  --mint: #e0f0e7;
+  --paper: #fbfbf6;
+}
+* { box-sizing: border-box }
+body, h1, h2, p, pre { margin: 0 }
+body { background: var(--paper) }
+[hidden] { display: none !important }
+main { height: 100vh; height: 100dvh; display: grid; grid-template-columns: minmax(200px,16fr) minmax(330px,32fr) minmax(320px,32fr) minmax(225px,20fr) }
+aside, section { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line) }
+section:last-child { border: 0 }
+header, footer, .line, .buttons, #reply { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+header, footer { padding: 0 20px; min-height: 68px; border-bottom: 1px solid var(--line) }
+footer { border: 0; border-top: 1px solid var(--line) }
+h1, h2 { font-size: 16px; font-weight: 650; letter-spacing: .015em }
+h1, .clip { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+button, input, textarea, select { font: inherit; color: inherit; border: none; background: transparent }
+button { cursor: pointer; font-size: 13px; color: var(--green); font-weight: 550; padding: 7px 10px; border-radius: 8px }
+button:hover:not(:disabled) { background: #17674f10 }
+button:disabled { opacity: .48; cursor: default }
+:focus-visible { outline: 2px solid #86b457; outline-offset: 2px }
+button.primary { background: var(--green); color: white; padding: 8px 18px }
+button.primary:hover:not(:disabled) { background: var(--forest) }
+button.danger { color: #a63b28; border: 1px solid #ead2c8 }
+input, select, textarea { width: 100%; padding: 10px; border: 1px solid #cdd9d2; border-radius: 9px }
+textarea { display: block; resize: vertical }
+aside { background: var(--forest); color: #f2f8ef; border: 0 }
+aside header, aside footer { border-color: #ffffff22 }
+.brand { font-size: 23px; letter-spacing: -.045em; display: flex; align-items: center; gap: 12px }
+.brand i { width: 23px; height: 24px; background: #c3efab; clip-path: polygon(0 0,28% 0,72% 54%,72% 0,100% 0,100% 100%,72% 100%,28% 46%,28% 100%,0 100%) }
+.side, .scroll { overflow: auto; padding: 20px; flex: 1; overflow-wrap: anywhere }
+.side { padding: 18px 14px }
+aside button, aside footer, .side .line { color: #c8ded3; font-size: 13px }
+aside button:hover:not(:disabled) { background: #ffffff18 }
+aside footer { justify-content: flex-start }
+aside select { margin-top: 6px; background: #ffffff0b; border-color: #ffffff32 }
+option { color: #183931; background: white }
+.team { margin: 22px 0 8px }
+.agent { display: flex; align-items: center; border-radius: 10px; margin: 5px 0; padding: 9px 3px 9px 10px }
+.agent:has(:checked) { background: #ffffff15 }
+.agent label { display: flex; align-items: center; gap: 10px; cursor: pointer; flex: 1; min-width: 0 }
+.agent input { width: 15px; height: 15px; accent-color: #baeba8; margin: 0; flex-shrink: 0 }
+.agent small { color: #b1cdc1; display: block }
+.agent button { font-size: 12px; flex-shrink: 0 }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #b7eb92 }
+#count, p, small, time, .muted { color: var(--muted); font-size: 12px }
+#count { flex-shrink: 0 }
+.chat { background: #f5f6f0 }
+#history { display: flex; flex-direction: column; gap: 12px; padding: 18px 16px }
+.question { margin: 8px 0 0 9%; background: #e1ecdf; padding: 12px 16px; border-radius: 15px 15px 3px 15px; white-space: pre-wrap; align-self: flex-end; max-width: 91% }
+.job { display: block; width: 100%; border: 1px solid var(--line); text-align: left; padding: 14px; flex: none; color: inherit; background: white; font-weight: 400; border-radius: 13px }
+.job[aria-pressed=true] { border-color: var(--green); box-shadow: 0 0 0 1px var(--green) }
+.job .preview { white-space: pre-wrap; margin-top: 10px; max-height: 6.4em; overflow: hidden }
+.status { font-size: 12px; display: inline-block; color: var(--muted); background: #f0f2ef; border-radius: 20px; padding: 3px 9px; white-space: nowrap }
+.saved { color: var(--green); background: var(--mint) }
+.running, .queued { color: #345f89; background: #e4effb }
+.pending { color: #845407; background: #fff0cd }
+.failed, .interrupted, .error { color: #9e4328; background: #fbece2 }
+#compose { margin: 0 15px 16px; padding: 10px; border: 1px solid #cdd8ce; border-radius: 16px; background: white; box-shadow: 0 4px 12px #14412808 }
+#compose:focus-within { border-color: var(--green) }
+#prompt { border: none; outline: none; max-height: 33vh; padding: 6px; resize: none }
+#reply { font-size: 12px; background: var(--mint); border-radius: 8px; padding-left: 10px }
+.result { background: white }
+#paper { padding: 26px }
+#source { font-weight: 600; margin-bottom: 16px }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.85 }
+#details > * { margin-bottom: 14px }
+#details button { width: 100% }
+#details h2 { margin-top: 18px }
+#details summary { cursor: pointer; font-size: 13px }
+#details pre, code { font-size: 12px; display: block; margin-top: 6px; word-break: break-word }
+code, .error { padding: 10px; border-radius: 8px }
+code { background: #edf0e8 }
+.step { border-left: 2px solid #aec9b8; padding-left: 12px; margin: 0 0 0 4px; padding-bottom: 12px; font-size: 13px }
+.step:last-child { padding-bottom: 0 }
+time { display: block; font-variant-numeric: tabular-nums }
+.empty { margin: auto; max-width: 290px; text-align: center; padding: 20px 0 }
+.empty p { margin: 8px 0 16px; font-size: 14px }
+dialog { border: 1px solid var(--line); border-radius: 18px; color: inherit; width: min(420px,94vw); padding: 24px }
+dialog::backdrop { background: #0a281f66 }
+dialog label { display: block; font-size: 13px; margin: 14px 0 }
+dialog input, dialog select, dialog textarea { display: block; margin-top: 6px; font-size: 14px }
+.buttons { justify-content: flex-end; margin-top: 20px }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 5; color: white; background: #233832; border-radius: 12px; padding: 12px 20px }
+@media (max-width: 1075px) {
+  main { overflow-x: auto; scroll-snap-type: x proximity }
+  aside, section { scroll-snap-align: start }
+}
