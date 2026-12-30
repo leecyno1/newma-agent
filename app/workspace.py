@@ -113,12 +113,16 @@ class Workspace:
 
     def initialize(self):
         tables = {r["name"] for r in self.rows("SELECT name FROM sqlite_master WHERE type='table'")}
+        upgrade_edits = "folders" in tables and "merges" not in tables
         if "jobs" in tables and "plugins" not in tables:
             self.backup_legacy("0.1")
         elif "jobs" in tables and "folders" not in tables:
             self.backup_legacy("0.2")
+        elif upgrade_edits:
+            self.backup_legacy("0.3")
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT UNIQUE);
             CREATE TABLE IF NOT EXISTS agents(
               id TEXT PRIMARY KEY, project TEXT REFERENCES projects, name TEXT,
@@ -155,12 +159,25 @@ class Workspace:
             CREATE TABLE IF NOT EXISTS transfers(
               job TEXT PRIMARY KEY REFERENCES jobs, source TEXT REFERENCES jobs
             );
+            CREATE TABLE IF NOT EXISTS merges(
+              job TEXT PRIMARY KEY REFERENCES jobs, source TEXT UNIQUE REFERENCES jobs
+            );
         """)
         for project in self.rows("SELECT id FROM projects"):
             self.folder(project["id"])
         with self.db:
             self.db.execute("""UPDATE jobs SET status='interrupted', ended=?
                                WHERE status IN ('running','queued')""", (now(),))
+            if upgrade_edits:
+                # Revoke stale v0.3 approvals using history alone, without reopening user files.
+                self.db.execute("""UPDATE jobs SET status='conflict', decision=lower(hex(randomblob(16))),
+                                   error=CASE WHEN error='' THEN ? ELSE error END
+                                   WHERE status='pending' AND id IN (
+                                     SELECT e.job FROM edits e JOIN jobs j ON e.job=j.id
+                                     WHERE j.error<>'' OR EXISTS (
+                                       SELECT 1 FROM edits other JOIN jobs saved ON saved.id=other.job
+                                       WHERE saved.project=j.project AND saved.status='saved'
+                                         AND other.version=e.version))""", (linked.CONFLICT,))
         for row in self.rows("SELECT * FROM jobs WHERE status='saving'"):
             self.publish(row, recover=True)
 
@@ -254,20 +271,35 @@ class Workspace:
                            VALUES (?,?,?,?,?)""",
                         (key, edit["filename"], edit["original"], edit["version"], edit["instruction"]))
 
-    def restore(self, job, edit):
-        self.read_file(job)
+    def propose(self, job, base, output, *, merging):
+        title = "手动整合文件" if merging else "恢复编辑前版本"
         key = uid()
         with self.db:
             self.db.execute("""INSERT INTO jobs
                 (id,project,agent,name,engine,model,role,prompt,context,batch,status,created,
                  parent,filename,output,digest,decision)
-                VALUES (?,?,?,?,?,'','','恢复编辑前版本','',?,'pending',?,?,?,?,?,?)""",
-                (key, job["project"], job["agent"], job["name"], job["engine"], uid(), now(), job["id"],
-                 edit["filename"], edit["original"], digest(edit["original"]), uid()))
-            self.attach(key, dict(filename=edit["filename"], original=job["output"],
-                                  version=edit["published"], instruction="恢复编辑前版本"))
+                VALUES (?,?,?,?,?,'','',?,'',?,'pending',?,?,?,?,?,?)""",
+                (key, job["project"], job["agent"], job["name"], job["engine"], title, uid(), now(),
+                 None if merging else job["id"], base["filename"], output, digest(output), uid()))
+            self.attach(key, dict(base, instruction=title))
+            if merging:
+                self.db.execute("INSERT INTO merges(job,source) VALUES (?,?)", (key, job["id"]))
+                self.db.execute("UPDATE jobs SET status='superseded',decision=NULL WHERE id=?", (job["id"],))
             self.select(job["project"], key)
         return {"job": key}
+
+    def reconcile(self, job, data):
+        base = self.assignment(job["project"], {"ticket": data["ticket"]})
+        if base["filename"] != job["filename"] or base["version"] != data["version"]:
+            raise ValueError("请重新选取同一项目的原文件")
+        output = data["output"]
+        # Validate without stripping whitespace from the proposed file.
+        text(output, linked.LIMIT, required=bool(job["output"].strip()))
+        if output == base["original"]:
+            raise ValueError("整合稿与磁盘相同，保留现状可直接拒绝原提案")
+        result = self.propose(job, base, output, merging=True)
+        del self.picks[data["ticket"]]
+        return result
 
     def publish_edit(self, job, edit, recover):
         def record(version):
@@ -281,17 +313,23 @@ class Workspace:
         except (OSError, ValueError) as exc:
             error = str(exc) if isinstance(exc, ValueError) else "文件冲突或无法写入，请核对目录及文件权限。"
             with self.db:
-                self.db.execute("UPDATE jobs SET status='pending',decision=?,error=? WHERE id=?",
+                self.db.execute("UPDATE jobs SET status='conflict',decision=?,error=? WHERE id=?",
                                 (uid(), error, job["id"]))
             return
         with self.db:
             self.db.execute("UPDATE jobs SET status='saved',saved=?,error='' WHERE id=?",
                             (now(), job["id"]))
+            # Invalidate other approvals in the same transaction, including case aliases.
+            self.db.execute("""UPDATE jobs SET status='conflict',decision=lower(hex(randomblob(16))),error=?
+                               WHERE project=? AND status='pending' AND id IN (
+                                 SELECT job FROM edits WHERE filename=? OR version=?)""",
+                            (linked.CONFLICT, job["project"], edit["filename"], edit["version"]))
 
     def state(self, project):
         projects = self.rows("""SELECT p.*, EXISTS(SELECT 1 FROM folders WHERE project=p.id) linked,
                         (SELECT count(*) FROM jobs WHERE project=p.id AND status IN ('queued','running')) active,
-                        (SELECT count(*) FROM jobs WHERE project=p.id AND status='pending') pending
+                        (SELECT count(*) FROM jobs WHERE project=p.id AND status='pending') pending,
+                        (SELECT count(*) FROM jobs WHERE project=p.id AND status='conflict') conflicts
                         FROM projects p ORDER BY p.rowid""")
         if projects and not any(p["id"] == project for p in projects):
             last = self.rows("SELECT project FROM selections ORDER BY rowid DESC LIMIT 1")
@@ -310,7 +348,8 @@ class Workspace:
         jobs = self.rows("""SELECT id,agent,name,engine,model,substr(prompt,1,180) prompt,
                             batch,parent,retry_of,status,substr(output,1,280) preview,
                             error,created,started,ended,filename,digest,decision,saved,
-                            parent IS NOT NULL AND EXISTS(SELECT 1 FROM edits WHERE job=jobs.id) AS restoring
+                            parent IS NOT NULL AND EXISTS(SELECT 1 FROM edits WHERE job=jobs.id) AS restoring,
+                            (SELECT source FROM merges WHERE job=jobs.id) AS merged_from
                             FROM jobs WHERE project=? ORDER BY rowid DESC""", (project,))
         linked_path = self.rows("SELECT path FROM folders WHERE project=?", (project,))
         return dict(projects=projects, project=project, agents=roster, jobs=jobs, plugins=catalog,
@@ -421,21 +460,28 @@ class Workspace:
                 origin = self.rows("SELECT source FROM transfers WHERE job=?", (job["id"],))
                 job["edit"] = self.edit(job["id"])
                 job["transfer"] = origin[0]["source"] if origin else None
+                job.update(self.one("""SELECT (SELECT source FROM merges WHERE job=?) merged_from,
+                                              (SELECT job FROM merges WHERE source=?) successor""",
+                                    (job["id"], job["id"])))
                 return {k: v for k, v in job.items() if k != "context"}
             if action == "restore" and job["status"] == "saved" and self.edit(job["id"]):
-                return self.restore(job, self.edit(job["id"]))
+                edit = self.edit(job["id"])
+                base = dict(filename=edit["filename"], original=self.read_file(job), version=edit["published"])
+                return self.propose(job, base, edit["original"], merging=False)
             if action == "read" and job["status"] == "saved":
                 return {"content": self.read_file(job)}
             if action == "retry" and job["status"] in ("failed", "interrupted", "canceled"):
                 return self.dispatch(project, data, job)
             if action == "cancel" and job["status"] in ("queued", "running", "pending"):
+                if self.rows("SELECT 1 FROM merges WHERE job=?", (job["id"],)):
+                    raise ValueError("请核对整合稿后选择拒绝修改")
                 with self.db:
                     self.db.execute("UPDATE jobs SET status='canceled',ended=? WHERE id=?",
                                     (now(), job["id"]))
                 if job["id"] in self.active:
                     self.active[job["id"]].set()
                 return {}
-            if action in ("approve", "reject", "rename") and job["status"] == "pending":
+            if action in ("approve", "reject", "rename", "reconcile") and job["status"] in ("pending", "conflict"):
                 if (job["decision"] != data["decision"] or job["digest"] != data["digest"]
                         or job["digest"] != digest(job["output"])
                         or job["filename"] != data["filename"]):
@@ -444,6 +490,12 @@ class Workspace:
                 if edit and (action == "rename" or edit["filename"] != job["filename"]
                              or edit["version"] != data.get("base")):
                     raise ValueError("编辑目标或原文版本不一致")
+                if action == "reconcile":
+                    if job["status"] != "conflict" or not edit:
+                        raise ValueError("仅可整合存在冲突的文件")
+                    return self.reconcile(job, data)
+                if job["status"] == "conflict" and action != "reject":
+                    raise ValueError("文件冲突，请核对当前文件后生成新提案")
                 if action == "rename":
                     name = text(data["name"], 72)
                     if len(name.encode()) > 251 or not re.fullmatch(r"[\w-][\w -]*", name):
@@ -611,11 +663,19 @@ class Workspace:
                     filename = edit["filename"] if edit else key + ".txt"
                     if edit and not error and (output == edit["original"] or "\0" in output):
                         error = "没有有效的文本变更"
+                    status = "failed" if error else "pending"
+                    if edit and not error:
+                        # A teammate may have saved while this member was still running.
+                        try:
+                            current = linked.snapshot(self.linked_folder(project), filename)
+                            if current["version"] != edit["version"]:
+                                raise ValueError(linked.CONFLICT)
+                        except (OSError, ValueError):
+                            status, error = "conflict", linked.CONFLICT
                     self.db.execute("""UPDATE jobs SET status=?,error=?,ended=?,filename=?,
                                     digest=?,decision=? WHERE id=? AND status='running'""",
-                                    ("failed" if error else "pending", error, now(),
-                                     None if error else filename, digest(output),
-                                     None if error else uid(), key))
+                                    (status, error, now(), None if status == "failed" else filename,
+                                     digest(output), None if status == "failed" else uid(), key))
 
     def destination(self, job):
         folder = self.folder(job["project"])

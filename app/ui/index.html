@@ -65,9 +65,36 @@
     <h2>文件分工</h2>
     <p id="scope"></p>
     <div id="assignments"></div>
-    <p id="overlap" hidden>多人编辑同一文件。首份获批后，其他提案须按新版本重新生成。</p>
+    <p id="overlap" hidden>多人编辑同一文件。首份写回后，其他提案须核对新版本再整合。</p>
     <p>每位成员只收到分给自己的文件全文和任务说明。模型会通过 CLI 发送内容，可能计费。审批后写回原文件。</p>
     <div class="buttons"><button type="button" data-close>取消</button><button id="submitEdit" class="primary">分派编辑</button></div>
+  </form>
+</dialog>
+<dialog id="mergeDialog" aria-labelledby="mergeTitle">
+  <form id="mergeForm">
+    <h2 id="mergeTitle">核对文件冲突</h2>
+    <p id="mergeFile"></p>
+    <div class="versions">
+      <div><strong>分工时的原文</strong><pre id="mergeBase" tabindex="0"></pre></div>
+      <div><strong id="proposalLabel"></strong><pre id="mergeProposal" tabindex="0"></pre></div>
+      <div><strong>当前磁盘内容</strong><pre id="mergeDisk" tabindex="0"></pre></div>
+    </div>
+    <label>整合稿 · 从当前磁盘内容开始编辑
+      <textarea id="mergeText" rows="7" spellcheck="false"></textarea>
+    </label>
+    <div class="line">
+      <label>保存时的换行
+        <select id="lineEnding" required>
+          <option value="" disabled>混合换行，请选择统一格式</option>
+          <option value="lf">LF</option>
+          <option value="crlf">CRLF</option>
+          <option value="cr">CR</option>
+        </select>
+      </label>
+      <button type="button" id="repick">重新核对磁盘</button>
+    </div>
+    <p>整合在本机完成。提交后保留原提案，单独批准新提案才会写回文件。</p>
+    <div class="buttons"><button type="button" data-close>取消</button><button class="primary" id="submitMerge">生成待审批提案</button></div>
   </form>
 </dialog>
 <dialog id="renameDialog">

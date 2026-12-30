@@ -7,6 +7,7 @@ if (location.hash) {
 }
 const labels = {
   queued: "排队中", running: "执行中", pending: "待批准", saved: "已保存",
+  conflict: "待核对", superseded: "已转整合稿",
   rejected: "已拒绝", canceled: "已取消", failed: "失败", interrupted: "已中断"
 };
 let project = sessionStorage.getItem("project") || "";
@@ -51,9 +52,13 @@ async function api(action, fields = {}) {
   return result;
 }
 
-function clearReview() {
+function clearMessage() {
   clearTimeout(toastTimer);
   $("toast").hidden = true;
+}
+
+function clearReview() {
+  clearMessage();
   $("comparison").hidden = true;
   $("original").textContent = "";
   $("details").replaceChildren();
@@ -283,7 +288,9 @@ function roster() {
     row.setAttribute("aria-pressed", item.id === project);
     if (item.id === project && state.directory) row.title = state.directory;
     row.append(node("span", item.name + (item.linked ? " ↗" : ""), "clip"));
-    if (item.active || item.pending) row.append(node("small", item.active + " 执行 · " + item.pending + " 待批"));
+    const counts = [item.active && item.active + " 执行", item.pending && item.pending + " 待批",
+      item.conflicts && item.conflicts + " 待核对"].filter(Boolean);
+    if (counts.length) row.append(node("small", counts.join(" · ")));
     projectList.append(row);
   }
   $("version").textContent = "v" + state.version;
@@ -363,8 +370,10 @@ function conversation(scroll) {
     card.setAttribute("aria-pressed", job.id === selected);
     const line = node("div", null, "line");
     line.append(node("strong", job.name, "clip"), node("span", labels[job.status], "status " + job.status));
-    card.append(line, node("small", state.engines[job.engine].label + " · " + time(job.created)),
-      node("div", job.error || job.preview || labels[job.status], "preview"));
+    const author = job.merged_from ? "本机整合" : state.engines[job.engine].label;
+    const preview = job.status === "superseded" ? job.preview : job.error || job.preview;
+    card.append(line, node("small", author + " · " + time(job.created)),
+      node("div", preview || labels[job.status], "preview"));
     list.append(card);
   }
   list.scrollTop = (scroll || atEnd) ? list.scrollHeight : prev;
@@ -408,6 +417,75 @@ function deliveries() {
   }
 }
 
+const lineEndings = {lf: "\n", crlf: "\r\n", cr: "\r"};
+
+function endingOf(text) {
+  const endings = new Set(text.match(/\r\n|\r|\n/g));
+  if (endings.size > 1) return "";
+  if (endings.has("\r\n")) return "crlf";
+  return endings.has("\r") ? "cr" : "lf";
+}
+
+async function reviewConflict(job, binding) {
+  const dialog = $("mergeDialog");
+  const draft = $("mergeText");
+  const ending = $("lineEnding");
+  const submit = $("submitMerge");
+  const repick = $("repick");
+  let disk;
+  const content = () => draft.value.replace(/\r\n|\r|\n/g, lineEndings[ending.value]);
+  const update = () => {
+    submit.disabled = !ending.value || content() === disk.original;
+  };
+  async function pick() {
+    repick.disabled = submit.disabled = true;
+    try {
+      const file = await window.newmaFiles.pick(job.project);
+      if (current?.id !== job.id || current.decision !== job.decision || (disk && !dialog.open)) return;
+      if (file.error) return message(file.error);
+      if (!file.ticket) return;
+      if (file.filename !== job.filename) return message("请选择原文件 · " + job.filename);
+      clearMessage();
+      const keepDraft = disk && (!ending.value || content() !== disk.original);
+      disk = file;
+      $("mergeDisk").textContent = file.original;
+      if (keepDraft) {
+        message("已保留整合稿，请核对更新后的磁盘内容。");
+      } else {
+        draft.value = file.original;
+        ending.value = endingOf(file.original);
+      }
+    } catch {
+      message("无法核对文件，请检查工作台连接。");
+    } finally {
+      repick.disabled = false;
+      if (disk) update();
+    }
+  }
+  await pick();
+  if (!disk) return;
+  $("mergeFile").textContent = job.filename;
+  $("mergeBase").textContent = job.edit.original;
+  $("proposalLabel").textContent = job.name + " · 原提案";
+  $("mergeProposal").textContent = job.output;
+  draft.oninput = ending.onchange = update;
+  repick.onclick = pick;
+  $("mergeForm").onsubmit = event => {
+    event.preventDefault();
+    mutate("reconcile", {...binding, ticket: disk.ticket, version: disk.version, output: content()});
+  };
+  dialog.onclose = () => {
+    for (const id of ["mergeBase", "mergeProposal", "mergeDisk", "mergeFile", "proposalLabel"]) {
+      $(id).textContent = "";
+    }
+    draft.value = "";
+    draft.oninput = ending.onchange = repick.onclick = $("mergeForm").onsubmit = null;
+    clearMessage();
+  };
+  dialog.showModal();
+  draft.focus();
+}
+
 function inspect(job) {
   const box = $("details");
   box.replaceChildren();
@@ -441,6 +519,8 @@ function inspect(job) {
     }
   }
   box.append(node("strong", job.name), info);
+  if (job.merged_from) box.append(button("查看整合来源", () => choose(job.merged_from)));
+  if (job.successor) box.append(button("查看整合稿", () => choose(job.successor)));
   if (job.transfer) box.append(button("查看转交来源", () => choose(job.transfer)));
   for (const origin of [job.parent, job.retry_of].filter(Boolean)) {
     const label = job.edit && origin === job.parent ? "查看恢复来源" : "查看上轮对话";
@@ -455,7 +535,7 @@ function inspect(job) {
     steps.append(item);
   }
   box.append(steps, node("span", labels[job.status], "status " + job.status));
-  if (job.error) box.append(node("p", job.error, "error"));
+  if (job.error && !job.successor) box.append(node("p", job.error, "error"));
   const run = action => mutate(action, {id: job.id, project: job.project});
   if (["queued", "running"].includes(job.status)) box.append(button("取消任务", () => run("cancel"), "danger"));
   if (["failed", "interrupted", "canceled"].includes(job.status)) {
@@ -473,15 +553,29 @@ function inspect(job) {
   if (job.edit) {
     const location = node("details");
     location.append(node("summary", "项目位置"), node("code", state.directory));
+    const original = node("details");
+    original.open = job.status === "pending";
+    original.append(node("summary", "原文 SHA-256"), node("code", job.edit.version.split(":").at(-1)));
     box.append(node("h2", job.saved ? "已写回项目" : "项目原文件"), location,
-      node("code", job.edit.filename), node("p", "原文 SHA-256"),
-      node("code", job.edit.version.split(":").at(-1)));
+      node("code", job.edit.filename), original);
+    if (job.merged_from) {
+      const checksum = node("details");
+      checksum.append(node("summary", "整合稿 SHA-256 · " + endingOf(job.output).toUpperCase()),
+        node("code", job.digest));
+      box.append(checksum);
+    }
     if (job.status === "saved") box.append(button("生成恢复提案", () => run("restore")));
-    if (job.status === "pending") {
-      const decide = action => mutate(action, {project: job.project, id: job.id, filename: job.filename,
-        decision: job.decision, digest: job.digest, base: job.edit.version});
-      box.append(button("批准并写回", () => decide("approve"), "primary"),
-        button("拒绝修改", () => decide("reject"), "danger"));
+    if (job.status === "pending" || job.status === "conflict") {
+      const binding = {project: job.project, id: job.id, filename: job.filename,
+        decision: job.decision, digest: job.digest, base: job.edit.version};
+      if (job.status === "pending") {
+        box.append(button("批准并写回", () => mutate("approve", binding), "primary"));
+      } else if (window.newmaFiles && state.desktop) {
+        box.append(button("核对当前文件…", () => reviewConflict(job, binding), "review"));
+      } else {
+        box.append(node("p", "请在 Mac 桌面选择原文件，核对后整合。"));
+      }
+      box.append(button("拒绝修改", () => mutate("reject", binding), "danger"));
     }
     return;
   }
@@ -531,7 +625,9 @@ async function refresh(scroll = false) {
     project = next.project;
     selected = id;
     $("connection").textContent = "本机已连接";
-    $("count").textContent = state.jobs.filter(j => j.status === "pending").length + " 待批准";
+    const conflicts = state.jobs.filter(j => j.status === "conflict").length;
+    $("count").textContent = state.jobs.filter(j => j.status === "pending").length + " 待批准" +
+      (conflicts ? " · " + conflicts + " 待核对" : "");
     const rosterChanged = !old || JSON.stringify([old.projects, old.agents, old.plugins, old.recipes]) !==
       JSON.stringify([state.projects, state.agents, state.plugins, state.recipes]);
     const historyChanged = !old || JSON.stringify(old.jobs) !== JSON.stringify(state.jobs);
@@ -563,6 +659,7 @@ async function mutate(action, fields) {
   controls();
   try {
     const result = await api(action, fields);
+    if (action === "reconcile") $("mergeDialog").close();
     if (action === "rename") $("renameDialog").close();
     if (action === "recipe") {
       $("bundleDialog").close();

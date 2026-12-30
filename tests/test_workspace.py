@@ -344,6 +344,120 @@ class PlatformTests(unittest.TestCase):
     def approve_edit(self, job):
         self.call("approve", **self.decision(job), base=job["edit"]["version"])
 
+    def reconcile(self, job, pick, output):
+        return self.call("reconcile", **self.decision(job), base=job["edit"]["version"],
+                         ticket=pick["ticket"], version=pick["version"], output=output)["job"]
+
+    def test_review_two_proposals_and_undo_only_the_merge(self):
+        self.external()
+        first, second = self.proposals({**self.draft(self.alice, self.file),
+                                        **self.draft(self.bob, self.file, "alpha => delta")})
+        self.approve_edit(first)
+        conflict = self.call("detail", id=second["id"])
+        self.assertEqual(conflict["status"], "conflict")
+        self.assertNotEqual(second["decision"], conflict["decision"])
+        self.assertEqual(self.call("state")["projects"][-1]["pending"], 0)
+        for stale in (second, conflict):
+            with self.assertRaises(ValueError):
+                self.approve_edit(stale)
+        pick = self.ws.pick_file(self.project, str(self.file))
+        output = "  bravo + delta  \r\n"
+        with patch("agents.run") as runner:
+            merged = self.reconcile(conflict, pick, output)
+            runner.assert_not_called()
+        self.assertNotIn(pick["ticket"], self.ws.picks)
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
+        with self.assertRaises(ValueError):
+            self.reconcile(conflict, pick, output)
+        self.restart()
+        source = self.wait(second["id"], "superseded")
+        self.assertEqual((source["output"], source["successor"]), ("delta\r\n", merged))
+        proposal = self.wait(merged)
+        self.assertEqual(proposal["merged_from"], second["id"])
+        self.assertEqual(proposal["edit"]["original"], "bravo\r\n")
+        self.assertEqual(proposal["output"], output)
+        with self.assertRaises(ValueError):
+            self.call("approve", **self.decision(proposal), base=second["edit"]["version"])
+        self.approve_edit(proposal)
+        self.assertEqual(self.file.read_bytes(), output.encode())
+        self.approve_edit(self.wait(self.call("restore", id=merged)["job"]))
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
+
+    def test_review_binds_ticket_file_project_and_latest_disk_version(self):
+        root = self.external()
+        job, = self.proposals(self.draft(self.alice, self.file))
+        self.file.write_bytes(b"outside")
+        self.approve_edit(job)
+        conflict = self.call("detail", id=job["id"])
+        self.assertEqual(conflict["status"], "conflict")
+        other = root / self.file.name
+        other.write_bytes(b"outside")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            foreign = self.ws.open_folder(str(folder))["project"]
+            copy = folder / "doc" / self.file.name
+            copy.parent.mkdir()
+            copy.write_bytes(b"outside")
+            for project, path in ((foreign, copy), (self.project, other)):
+                pick = self.ws.pick_file(project, str(path))
+                with self.assertRaises(ValueError):
+                    self.reconcile(conflict, pick, "outside + bravo")
+        pick = self.ws.pick_file(self.project, str(self.file))
+        for field in ("decision", "digest", "filename"):
+            with self.assertRaises(ValueError):
+                self.reconcile(dict(conflict, **{field: "stale"}), pick, "outside + bravo")
+        for bad in ("outside", "x" * 64001, "bad\0text", "\ud800"):
+            with self.assertRaises(ValueError):
+                self.reconcile(conflict, pick, bad)
+        with self.assertRaises(ValueError):
+            self.reconcile(conflict, dict(pick, version="wrong"), "outside + bravo")
+        self.file.write_bytes(b"later")
+        with self.assertRaises(ValueError):
+            self.reconcile(conflict, pick, "outside + bravo")
+        self.assertEqual(len(self.call("state")["jobs"]), 1)
+        pick = self.ws.pick_file(self.project, str(self.file))
+        proposal = self.wait(self.reconcile(conflict, pick, "later + bravo"))
+        self.file.write_bytes(b"another update")
+        self.approve_edit(proposal)
+        latest = self.wait(proposal["id"], "conflict")
+        self.call("reject", **self.decision(latest), base=latest["edit"]["version"])
+        self.restart()
+        self.wait(proposal["id"], "rejected")
+        self.assertEqual(self.file.read_bytes(), b"another update")
+        self.assertEqual(other.read_bytes(), b"outside")
+
+    def test_late_proposal_and_legacy_conflicts(self):
+        self.external()
+        first, = self.proposals(self.draft(self.alice, self.file))
+        ready = threading.Event()
+        resume = threading.Event()
+
+        def slow_edit(job, folder, emit, stopped):
+            ready.set()
+            if resume.wait(5):
+                emit("late")
+
+        with patch("agents.run", slow_edit):
+            second = self.send("Update", agents=[self.bob], assignments=self.draft(self.bob, self.file))
+            try:
+                self.assertTrue(ready.wait(3))
+                self.approve_edit(first)
+            finally:
+                resume.set()
+            conflict = self.wait(second, "conflict")
+        next_edit, = self.proposals(self.draft(self.alice, self.file, "bravo => next"))
+        # Simulate v0.3 before the second member's first approval attempt.
+        with self.ws.db:
+            self.ws.db.execute("DROP TABLE merges")
+            self.ws.db.execute("UPDATE jobs SET status='pending',error='' WHERE id=?", (second,))
+        with patch("linked.snapshot", side_effect=AssertionError("unexpected read on upgrade")):
+            self.restart()
+            self.restart()
+        self.assertEqual(len(list(self.root.glob("backup-v0.3-*"))), 1)
+        self.assertNotEqual(self.wait(second, "conflict")["decision"], conflict["decision"])
+        self.assertEqual(self.wait(next_edit["id"])["decision"], next_edit["decision"])
+        self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
+
     def test_folder_concurrent_conflict_reopen_and_restore(self):
         root = self.external()
         first, second = self.proposals({**self.draft(self.alice, self.file),
@@ -358,8 +472,9 @@ class PlatformTests(unittest.TestCase):
         self.restart()
         self.assertEqual(self.project, self.ws.open_folder(str(root))["project"])
         self.assertEqual(self.call("read", id=first["id"])["content"], "bravo\r\n")
-        self.approve_edit(second)
-        self.assertIn("冲突", self.wait(second["id"])["error"])
+        with self.assertRaises(ValueError):
+            self.approve_edit(second)
+        self.assertIn("冲突", self.wait(second["id"], "conflict")["error"])
         self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
         undo = self.call("restore", id=first["id"])["job"]
         restored = self.call("state")["jobs"][0]
@@ -369,7 +484,8 @@ class PlatformTests(unittest.TestCase):
         self.approve_edit(self.wait(undo))
         self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
         self.assertEqual(list(self.file.parent.iterdir()), [self.file])
-        self.approve_edit(self.wait(second["id"]))
+        with self.assertRaises(ValueError):
+            self.approve_edit(self.wait(second["id"], "conflict"))
         self.assertEqual(self.file.read_bytes(), b"alpha\r\n")
 
     def test_external_editor_and_grant_boundary(self):
@@ -396,7 +512,7 @@ class PlatformTests(unittest.TestCase):
         self.file.write_text("outside edit")
         self.approve_edit(job)
         self.assertEqual(self.file.read_text(), "outside edit")
-        conflict = self.wait(job["id"])
+        conflict = self.wait(job["id"], "conflict")
         self.assertIn("冲突", conflict["error"])
         self.call("reject", **self.decision(conflict), base=conflict["edit"]["version"])
         self.restart()
@@ -454,7 +570,7 @@ class PlatformTests(unittest.TestCase):
 
         with patch("linked.exchange", change_then_swap):
             self.approve_edit(job)
-        conflict = self.wait(job["id"])
+        conflict = self.wait(job["id"], "conflict")
         self.assertIn("冲突", conflict["error"])
         self.assertEqual(self.file.read_bytes(), b"other writer")
         self.assertEqual(list(self.file.parent.iterdir()), [self.file])
@@ -464,7 +580,9 @@ class PlatformTests(unittest.TestCase):
         with patch("linked.exchange", side_effect=OSError("unavailable")):
             self.approve_edit(new)
         self.assertEqual(self.file.read_bytes(), b"other writer")
-        self.approve_edit(self.wait(new["id"]))
+        failure = self.wait(new["id"], "conflict")
+        pick = self.ws.pick_file(self.project, str(self.file))
+        self.approve_edit(self.wait(self.reconcile(failure, pick, new["output"])))
         self.assertEqual(self.file.read_bytes(), b"other author")
 
     def test_reparented_folder_cannot_cross_projects(self):
@@ -486,7 +604,7 @@ class PlatformTests(unittest.TestCase):
         self.file.unlink()
         self.file.symlink_to(other)
         self.approve_edit(job)
-        self.wait(job["id"])
+        self.wait(job["id"], "conflict")
         self.assertEqual(other.read_text(), "other")
 
     def test_edit_retry_and_ticket_scope(self):

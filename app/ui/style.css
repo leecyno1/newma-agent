@@ -70,6 +70,18 @@ article p { margin: 6px 0 12px; white-space: pre-wrap }
 #assignments summary { cursor: pointer; font-size: 13px; overflow-wrap: anywhere }
 #assignments button { flex-shrink: 0 }
 #overlap { color: #845407; margin-bottom: 8px }
+#mergeDialog { width: min(1020px, 94vw); max-height: 92vh; overflow: auto }
+#mergeDialog p { color: var(--muted); overflow-wrap: anywhere; font-size: 13px; margin-top: 6px }
+#mergeDialog .line label { display: flex; align-items: center; gap: 12px; white-space: nowrap; margin: 0 }
+#mergeDialog select { margin: 0; padding: 6px 10px; width: auto }
+.versions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 18px 0 }
+.versions strong { display: block; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 6px }
+.versions pre, #mergeText { font: 14px/1.6 "IBM Plex Mono", monospace; tab-size: 4 }
+.versions pre { padding: 12px; height: 21vh; overflow: auto; border-radius: 10px; background: var(--paper) }
+.versions div:last-child pre { background: var(--mint) }
+.versions pre:empty::before { content: "空文件"; color: var(--muted) }
+#details .review { background: #fff0cd; color: #734807; border: 1px solid #e6c474 }
+#details .review:hover { background: #ffe5ae }
 #comparison strong { font-size: 12px; color: var(--green) }
 #output { overflow-wrap: anywhere }
 #reply span { min-width: 0; overflow-wrap: anywhere }
@@ -97,7 +109,7 @@ option { color: #183931; background: white }
 .saved { color: var(--green); background: var(--mint) }
 .running, .queued { color: #345f89; background: #e4effb }
 .pending { color: #845407; background: #fff0cd }
-.failed, .interrupted, .error { color: #9e4328; background: #fbece2 }
+.failed, .interrupted, .conflict, .error { color: #9e4328; background: #fbece2 }
 #compose { margin: 0 15px 16px; padding: 10px; border: 1px solid #cdd8ce; border-radius: 16px; background: white; box-shadow: 0 4px 12px #14412808 }
 #compose:focus-within { border-color: var(--green) }
 #prompt { border: none; outline: none; max-height: 33vh; padding: 6px; resize: none }
