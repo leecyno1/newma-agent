@@ -39,7 +39,32 @@ aside header, aside footer { border-color: #ffffff22 }
 aside button, aside footer, .side .line { color: #c8ded3; font-size: 13px }
 aside button:hover:not(:disabled) { background: #ffffff18 }
 aside footer { justify-content: flex-start }
-aside select { margin-top: 6px; background: #ffffff0b; border-color: #ffffff32 }
+aside header small, aside small { color: #b1cdc1 }
+a { color: var(--green); text-decoration: none; font-size: 12px }
+a:hover { text-decoration: underline }
+.links { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 16px 20px }
+.links a { color: #c8ded3 }
+#projects { max-height: 23vh; overflow: auto; margin-top: 8px }
+.folder, #recent button { display: block; width: 100%; text-align: left }
+.folder span, .folder small { display: block }
+.folder span::before { content: ""; display: inline-block; width: 14px; height: 10px; border: 1px solid currentColor; border-radius: 2px; margin-right: 9px; box-shadow: -2px -4px 0 -2px currentColor }
+aside [aria-pressed=true] { background: #ffffff1a; color: #e6ffcf }
+#tabs { display: flex; flex-direction: column; align-items: stretch; margin: 16px 0; padding: 12px 0; border-block: 1px solid #ffffff22 }
+#tabs button { text-align: left; padding-left: 14px }
+#tabs button::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 4px; background: #bce798; margin-right: 12px }
+#tabs #bots::before { background: #a6dbe2 }
+#tabs #plugins::before { background: #eec287 }
+#recent { margin-top: 24px; font-size: 12px; color: #b1cdc1 }
+#recent strong { display: block; margin: 0 0 8px 8px }
+article { border-radius: 14px; border: 1px solid var(--line); background: white; margin-top: 12px; padding: 16px }
+article p { margin: 6px 0 12px; white-space: pre-wrap }
+#exportPath { overflow-wrap: anywhere; margin-block: 12px }
+#manifest { overflow: auto; max-height: 48vh; font-size: 12px; margin-top: 16px }
+#details .peer { text-align: left; margin: 0 0 6px; background: var(--mint); display: block }
+#reply span { min-width: 0; overflow-wrap: anywhere }
+#reply button { flex-shrink: 0 }
+#resultActions { flex-wrap: wrap; justify-content: flex-start; gap: 0; padding-inline: 10px }
+#resultActions button { padding: 6px 8px }
 option { color: #183931; background: white }
 .team { margin: 22px 0 8px }
 .agent { display: flex; align-items: center; border-radius: 10px; margin: 5px 0; padding: 9px 3px 9px 10px }
@@ -70,6 +95,11 @@ option { color: #183931; background: white }
 #paper { padding: 26px }
 #source { font-weight: 600; margin-bottom: 16px }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.85 }
+#files { max-height: 32vh; overflow: auto; border-top: 1px solid var(--line); padding: 12px 20px }
+#files summary { cursor: pointer; font-weight: 600; font-size: 13px }
+#files button, #files small { display: block; text-align: left; width: 100%; overflow-wrap: anywhere }
+#files button { margin-top: 6px }
+#files button[aria-pressed=true] { background: var(--mint) }
 #details > * { margin-bottom: 14px }
 #details button { width: 100% }
 #details h2 { margin-top: 18px }

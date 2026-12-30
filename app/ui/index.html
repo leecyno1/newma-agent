@@ -10,17 +10,29 @@
 <body>
 <main>
   <aside>
-    <header><b class="brand"><i></i>Newma</b></header>
+    <header><b class="brand"><i></i>Newma</b><small id="version"></small></header>
     <div class="side">
-      <div class="line"><label for="projects">项目</label><button id="newProject" aria-label="新建项目">＋ 新建</button></div>
-      <select id="projects" aria-label="项目"></select>
-      <div class="line team"><strong>Agents</strong><button id="newAgent">＋ 添加</button></div>
+      <div class="line"><strong>项目文件夹</strong><button id="newProject" aria-label="新建项目">＋ 新建</button></div>
+      <nav id="projects" aria-label="项目文件夹"></nav>
+      <nav id="tabs" aria-label="项目内容">
+        <button id="tasks">任务对话</button>
+        <button id="bots">机器人</button>
+        <button id="plugins">插件</button>
+      </nav>
+      <div class="line team"><strong>本次参与</strong><button id="newAgent">＋ 添加</button></div>
       <div id="agents"></div>
+      <div id="recent"></div>
     </div>
+    <nav class="links">
+      <a id="legacy" hidden href="/legacy" target="_blank" rel="noreferrer">Desk 与旧工作区 ↗</a>
+      <a id="site" href="https://newma.uk/" target="_blank" rel="noreferrer">官网 ↗</a>
+      <a id="admin" href="https://newma.uk/admin-servers.html" target="_blank" rel="noreferrer">管理后台 ↗</a>
+    </nav>
     <footer><span class="dot"></span><span id="connection" role="status">连接中</span></footer>
   </aside>
   <section class="chat">
     <header><h1 id="title">项目对话</h1><span id="count"></span></header>
+    <div class="scroll" id="directory" hidden></div>
     <div class="scroll" id="history" aria-label="任务历史"></div>
     <form id="compose">
       <div id="reply" hidden><span></span><button type="button" id="clear">结束续聊</button></div>
@@ -34,13 +46,38 @@
       <div id="source"></div>
       <pre id="output"></pre>
     </div>
-    <footer id="resultActions" hidden><button id="read">从磁盘回读</button><button id="follow">继续对话 →</button></footer>
+    <footer id="resultActions" hidden><button id="read">从磁盘回读</button><button id="transfer">转交</button><button id="follow">继续对话 →</button></footer>
   </section>
   <section class="inspector">
-    <header><h2>进度与交付</h2></header>
+    <header><h2>进度与交付</h2><a id="folder" hidden target="_blank" rel="noreferrer">打开文件夹</a></header>
     <div id="details" class="scroll"></div>
+    <details id="files" hidden></details>
   </section>
 </main>
+<dialog id="renameDialog">
+  <form id="renameForm">
+    <h2>更改交付文件名</h2>
+    <label>文件名（自动添加 .txt）<input required maxlength="72" id="filename"></label>
+    <div class="buttons"><button type="button" data-close>取消</button><button class="primary">更新审批</button></div>
+  </form>
+</dialog>
+<dialog id="recipeDialog">
+  <form id="recipeForm">
+    <h2>制作项目插件</h2>
+    <label>插件名称<input id="recipeName" required maxlength="60" autofocus></label>
+    <label>从机器人复制职责<select id="recipeAgent"></select></label>
+    <label>项目职责（SOUL）<textarea id="soul" rows="6" maxlength="4000" required></textarea></label>
+    <p>仅打包以上名称与职责。导出前请核对其中的私密信息。</p>
+    <div class="buttons"><button type="button" data-close>关闭</button><button class="primary">预览插件</button></div>
+  </form>
+</dialog>
+<dialog id="bundleDialog">
+  <h2 id="recipeTitle">项目插件</h2>
+  <p>仅载入文本。请核对来源、内容及摘要，发送时会把草稿交给选定成员。</p>
+  <pre id="manifest"></pre>
+  <p id="exportPath"></p>
+  <div class="buttons"><button type="button" data-close>关闭</button><button type="button" id="exportRecipe">导出到项目</button><button class="primary" id="useRecipe"></button></div>
+</dialog>
 <dialog id="projectDialog">
   <form id="projectForm">
     <h2>新建项目</h2>

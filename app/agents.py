@@ -16,6 +16,12 @@ ENGINES = {
     "codex": ("Codex", "codex"),
     "profile": ("本机 · CSV 统计", None),
     "audit": ("本机 · CSV 质检", None),
+    "text": ("本机 · 文本概览", None),
+}
+PLUGINS = {
+    "profile": ("数据统计", "统计 CSV 各列的有效值、合计和均值。"),
+    "audit": ("表格质检", "定位 CSV 列数异常、重复行和空值。"),
+    "text": ("文本概览", "提取 Markdown 标题，统计段落与字符。"),
 }
 LIMIT = 64000
 
@@ -92,6 +98,14 @@ def terminate(proc):
 
 def run(job, directory, emit, stopped):
     kind = job["engine"]
+    if kind == "text":
+        source = job["prompt"]
+        lines = source.splitlines()
+        headings = [line for line in lines if line.startswith("#") and line.lstrip("#").startswith(" ")]
+        paragraphs = len([block for block in source.split("\n\n") if block.strip()])
+        emit(f"{len(source)} 字符 · {paragraphs} 段 · {len(headings)} 个标题\n\n")
+        emit("\n".join(headings[:100]) or "未发现 Markdown 标题")
+        return
     if kind in ("profile", "audit"):
         return analyze(kind, job["prompt"], emit, stopped)
     prompt = ("Respond in plain text. Do not use tools or access files. "

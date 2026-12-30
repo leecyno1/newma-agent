@@ -55,19 +55,27 @@ function switchProject(key) {
   drafts.set(project, $("prompt").value);
   project = key;
   sessionStorage.setItem("project", key);
-  state = selected = current = parent = request = null;
+  state = selected = current = parent = request = transfer = null;
+  tab = "tasks";
+  search = "";
+  $("folder").hidden = $("files").hidden = true;
+  $("title").textContent = "项目对话";
+  $("count").textContent = "";
+  showTab(tab);
   checked.clear();
   $("prompt").value = drafts.get(project) || "";
-  for (const id of ["agents", "history", "source", "output", "details"]) $(id).replaceChildren();
+  for (const id of ["agents", "history", "source", "output", "details", "files", "recent", "directory"]) $(id).replaceChildren();
   $("copy").hidden = $("resultActions").hidden = true;
   controls();
 }
 
 function controls() {
-  $("projects").disabled = busy || !state?.projects.length;
+  for (const el of document.querySelectorAll("#tabs button, #directory button")) {
+    el.disabled = busy || !project || !state;
+  }
   $("newProject").disabled = busy;
   $("newAgent").disabled = busy || !project || !state;
-  $("reply").hidden = !parent;
+  $("reply").hidden = !parent && !transfer;
   $("send").disabled = busy || !state || !checked.size || !$("prompt").value.trim();
   $("send").textContent = checked.size ? "发送 · " + checked.size : "发送";
   $("example").disabled = busy;
@@ -75,19 +83,206 @@ function controls() {
   for (const el of document.querySelectorAll("dialog .primary")) el.disabled = busy;
 }
 
+let tab = "tasks";
+let transfer;
+let search = "";
+
+function members() {
+  const enabled = state.plugins.filter(p => p.enabled).map(p =>
+    ({id: p.agent, name: p.name, engine: p.kind, plugin: true}));
+  return [...state.agents, ...enabled];
+}
+
+function revisions(ids) {
+  return Object.fromEntries(state.agents.filter(a => ids.has(a.id)).map(a => [a.id, a.revision]));
+}
+
+function showTab(key) {
+  tab = key;
+  for (const el of $("tabs").children) el.setAttribute("aria-pressed", el.id === key);
+  $("history").hidden = key !== "tasks";
+  $("directory").hidden = key === "tasks";
+  $("compose").hidden = key !== "tasks";
+  if (!state) return;
+  $("title").textContent = key === "tasks"
+    ? state.projects.find(p => p.id === project)?.name || "项目对话"
+    : key === "bots" ? "项目机器人" : "插件市场";
+  if (key === "tasks") {
+    const card = document.querySelector('.job[aria-pressed="true"]');
+    if (card) card.scrollIntoView({block: "nearest"});
+    return;
+  }
+  const panel = $("directory");
+  panel.replaceChildren();
+  if (key === "bots") {
+    panel.append(button("添加机器人", () => editAgent(), "primary"));
+    for (const agent of state.agents) {
+      const card = node("article");
+      card.append(node("strong", agent.name), node("p", state.engines[agent.engine].label),
+        node("p", agent.role), button("编辑", () => editAgent(agent)),
+        button("加入对话", () => join(agent.id)));
+      panel.append(card);
+    }
+    return;
+  }
+  const field = node("input");
+  field.type = "search";
+  field.placeholder = "搜索插件";
+  field.setAttribute("aria-label", "搜索插件");
+  field.value = search;
+  const upload = node("input");
+  upload.type = "file";
+  upload.accept = ".json";
+  upload.hidden = true;
+  upload.onchange = () => previewRecipe(upload.files[0]);
+  panel.append(field, upload, button("从本机导入项目插件", () => upload.click()),
+    button("制作项目插件", createRecipe),
+    node("p", "内置工具只处理本次输入。安装后需在当前项目启用，保存结果需逐次批准。"));
+  const cards = node("div");
+  panel.append(cards);
+  field.oninput = () => {
+    search = field.value;
+    cards.replaceChildren();
+    for (const item of [...state.plugins, ...state.recipes]) {
+      if (!(item.name + (item.description || "")).includes(search.trim())) continue;
+      const card = node("article");
+      const installed = !!item.digest || item.installed;
+      const operation = !installed ? "install" : item.enabled ? "disable" : "enable";
+      const update = () => item.digest
+        ? mutate("recipe", {digest: item.digest, operation})
+        : mutate("plugin", {kind: item.kind, operation});
+      card.append(node("strong", item.name),
+        node("p", item.description || "项目文本 · " + item.digest.slice(0, 12)),
+        button({install: "安装", enable: "启用", disable: "停用"}[operation], update));
+      if (item.enabled) {
+        card.append(button("用于对话", () => item.digest ? previewRecipe(null, item.digest) : join(item.agent), "primary"));
+      }
+      cards.append(card);
+    }
+    if (!cards.childElementCount) cards.append(node("p", "没有匹配的插件"));
+  };
+  field.oninput();
+}
+
+function join(id) {
+  if (busy || !state) return;
+  if (!checked.has(id) && checked.size >= 4) return message("最多选择四位参与者");
+  if (parent || transfer) return message("请先结束续聊或转交");
+  checked.add(id);
+  showTab("tasks");
+  roster();
+  controls();
+  $("prompt").focus();
+}
+
+function createRecipe() {
+  const target = project;
+  const roles = state.agents.filter(a => a.role);
+  $("recipeForm").reset();
+  $("recipeName").value = state.projects.find(p => p.id === project).name;
+  $("recipeAgent").replaceChildren(new Option("自行填写", ""),
+    ...roles.map(a => new Option(a.name, a.id)));
+  $("recipeAgent").onchange = () => {
+    const agent = roles.find(a => a.id === $("recipeAgent").value);
+    if (agent) $("soul").value = agent.role;
+  };
+  $("recipeForm").onsubmit = async event => {
+    event.preventDefault();
+    const manifest = {format: "newma.project-plugin/v1", name: $("recipeName").value.trim(),
+      soul: $("soul").value, skills: [], bot: null, page: null};
+    const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+    if (target === project && $("recipeDialog").open) {
+      await previewRecipe(null, null, {manifest, digest});
+    }
+  };
+  $("recipeDialog").showModal();
+}
+
+async function previewRecipe(file, digest, draft) {
+  const target = project;
+  try {
+    let bundle;
+    if (digest) bundle = await api("recipe", {operation: "open", digest});
+    else if (draft) {
+      bundle = await api("recipe", {operation: "preview", bundle: draft});
+      if (!$("recipeDialog").open) return;
+      $("recipeDialog").close();
+    } else {
+      if (!file) return;
+      if (file.size > 1048576) throw Error("插件超过 1 MiB");
+      const data = JSON.parse(await file.text());
+      if (project !== target) return;
+      bundle = await api("recipe", {operation: "preview", bundle: data});
+    }
+    if (project !== target) return;
+    const m = bundle.manifest;
+    $("recipeTitle").textContent = m.name;
+    $("exportPath").textContent = "导出位置 · " + target + "/" + bundle.digest + ".newma.json";
+    $("exportRecipe").onclick = () => {
+      if (target === project) mutate("recipe", {operation: "export", bundle});
+    };
+    $("manifest").textContent = JSON.stringify(bundle, null, 2);
+    $("useRecipe").textContent = digest ? "附加到草稿" : "安装到此项目";
+    $("useRecipe").onclick = async () => {
+      if (busy || project !== target) return;
+      if (!digest) return mutate("recipe", {operation: "install", bundle});
+      try {
+        await api("recipe", {operation: "open", digest});
+        if (project !== target) return;
+        const prompt = [$("prompt").value, m.soul, m.bot?.instructions,
+          ...m.skills.map(s => s.name + "\n" + s.text)].filter(Boolean).join("\n\n");
+        if (!m.soul && !m.bot && !m.skills.length) return message("此插件仅有页面引用，请在 Desk 中打开");
+        if (prompt.length > 24000) return message("超过草稿上限，请从预览中复制所需段落");
+        $("prompt").value = prompt;
+        $("bundleDialog").close();
+        showTab("tasks");
+        controls();
+        $("prompt").focus();
+      } catch (error) { message(error.message); }
+    };
+    $("bundleDialog").showModal();
+  } catch (error) {
+    message(error instanceof SyntaxError ? "无效的插件 JSON" : error.message);
+  }
+}
+
+for (const el of $("tabs").children) el.onclick = () => showTab(el.id);
+
 function roster() {
-  $("projects").replaceChildren(...state.projects.map(p => new Option(p.name, p.id)));
-  $("projects").value = project;
-  $("title").textContent = state.projects.find(p => p.id === project)?.name || "项目对话";
+  const projectList = $("projects");
+  projectList.replaceChildren();
+  for (const item of state.projects) {
+    const row = button(null, async () => {
+      if (busy || item.id === project) return;
+      switchProject(item.id);
+      await refresh();
+      if (project === item.id && state) remember();
+    }, "folder");
+    row.setAttribute("aria-pressed", item.id === project);
+    row.append(node("span", item.name, "clip"));
+    if (item.active || item.pending) row.append(node("small", item.active + " 执行 · " + item.pending + " 待批"));
+    projectList.append(row);
+  }
+  $("version").textContent = "v" + state.version;
+  $("legacy").hidden = !state.desktop;
+  $("folder").hidden = !project || !state.desktop;
+  $("folder").href = "/folder/" + project;
+  const all = members();
+  for (const id of checked) {
+    if (!all.some(a => a.id === id)) checked.delete(id);
+  }
+  if (tab !== "tasks") showTab(tab);
   const container = $("agents");
   container.replaceChildren();
-  for (const agent of state.agents) {
+  for (const agent of all) {
     const row = node("div", null, "agent");
     const label = node("label");
     const input = node("input");
     input.type = "checkbox";
     input.checked = checked.has(agent.id);
-    input.disabled = !!parent;
+    input.disabled = !!parent || (!!transfer && state.engines[agent.engine].local);
     input.onchange = () => {
       if (input.checked && checked.size >= 4) {
         input.checked = false;
@@ -100,8 +295,20 @@ function roster() {
     const title = node("span", agent.name, "clip");
     title.append(node("small", state.engines[agent.engine].label));
     label.append(input, title);
-    row.append(label, button("编辑", () => editAgent(agent)));
+    row.append(label, agent.plugin ? button("插件", () => showTab("plugins")) :
+      button("编辑", () => editAgent(agent)));
     container.append(row);
+  }
+  const recent = $("recent");
+  recent.replaceChildren();
+  if (state.jobs.length) recent.append(node("strong", "最近任务"));
+  const seen = new Set();
+  for (const job of state.jobs) {
+    if (seen.has(job.batch) || seen.size >= 6) continue;
+    seen.add(job.batch);
+    const link = button(job.prompt.split("\n")[0], () => choose(job.id), "clip");
+    link.setAttribute("aria-pressed", state.jobs.some(j => j.id === selected && j.batch === job.batch));
+    recent.append(link);
   }
 }
 
@@ -112,7 +319,7 @@ function conversation(scroll) {
   list.replaceChildren();
   if (!state.jobs.length) {
     const empty = node("div", null, "empty");
-    const step = !project ? 0 : !state.agents.length ? 1 : 2;
+    const step = !project ? 0 : !members().length ? 1 : 2;
     empty.append(node("h2", ["创建第一个项目", "组建你的团队", "开始一次对话"][step]),
       node("p", ["每个项目单独保存对话、Agent 配置与交付文件。",
         "连接已登录的 Qoder 或 Codex，或选择本机 CSV 工具试用。",
@@ -144,9 +351,17 @@ function time(value) {
   return new Date(value).toLocaleString("zh-CN", {hour12: false});
 }
 
+function remember() {
+  api("select", {id: selected || null}).catch(error => message(error.message));
+}
+
 function choose(id) {
   if (busy) return;
   selected = id;
+  remember();
+  showTab("tasks");
+  roster();
+  deliveries();
   current = null;
   $("details").replaceChildren();
   $("output").textContent = $("source").textContent = "";
@@ -154,7 +369,23 @@ function choose(id) {
   for (const el of document.querySelectorAll(".job")) {
     el.setAttribute("aria-pressed", el.dataset.id === id);
   }
+  document.querySelector('.job[aria-pressed="true"]')?.scrollIntoView({block: "nearest"});
   refresh();
+}
+
+function deliveries() {
+  const files = $("files");
+  files.replaceChildren();
+  const saved = state.jobs.filter(job => job.status === "saved");
+  files.hidden = !saved.length;
+  if (!saved.length) return;
+  files.append(node("summary", "项目文件 · " + saved.length));
+  for (const job of saved) {
+    const link = button(job.filename, () => choose(job.id), "clip");
+    link.append(node("small", job.name + " · " + time(job.saved)));
+    link.setAttribute("aria-pressed", job.id === selected);
+    files.append(link);
+  }
 }
 
 function inspect(job) {
@@ -170,6 +401,7 @@ function inspect(job) {
     return;
   }
   const engine = state.engines[job.engine];
+  $("transfer").hidden = !state.agents.some(a => !state.engines[a.engine].local);
   const configured = state.agents.find(agent => agent.id === job.agent);
   $("follow").hidden = engine.local || configured?.engine !== job.engine;
   $("source").textContent = job.name + " · " + engine.label;
@@ -177,7 +409,17 @@ function inspect(job) {
   const info = node("details");
   info.append(node("summary", "任务与配置快照"), node("pre",
     [job.prompt, job.role, job.model, job.id].filter(Boolean).join("\n\n")));
+  const siblings = state.jobs.filter(j => j.batch === job.batch);
+  if (siblings.length > 1) {
+    box.append(node("p", "同一任务 · " + siblings.length + " 位参与者"));
+    for (const peer of siblings) {
+      const link = button(peer.name + " · " + labels[peer.status], () => choose(peer.id), "peer");
+      link.disabled = job.id === peer.id;
+      box.append(link);
+    }
+  }
   box.append(node("strong", job.name), info);
+  if (job.transfer) box.append(button("查看转交来源", () => choose(job.transfer)));
   for (const origin of [job.parent, job.retry_of].filter(Boolean)) {
     box.append(button(origin === job.parent ? "查看上轮对话" : "查看原任务", () => choose(origin)));
   }
@@ -197,9 +439,12 @@ function inspect(job) {
     const retry = state.jobs.find(j => j.retry_of === job.id);
     if (retry) box.append(button("查看重试结果", () => choose(retry.id)));
     else {
-      const agent = state.agents.find(a => a.id === job.agent);
+      const agent = members().find(a => a.id === job.agent);
+      if (!agent) return box.append(node("p", "重新启用插件后可重试"));
       box.append(node("p", "重新发送原任务给 " + agent.name + " · " + state.engines[agent.engine].label),
-        button("按当前配置重试", () => mutate("retry", {id: job.id, request: crypto.randomUUID()}), "primary"));
+        button("按当前配置重试", () => mutate("retry", {
+          id: job.id, request: crypto.randomUUID(), revisions: revisions(new Set([agent.id]))
+        }), "primary"));
     }
   }
   if (["pending", "saved"].includes(job.status)) {
@@ -207,8 +452,17 @@ function inspect(job) {
       node("p", "数据目录下的相对路径"), node("code", job.project + "/" + job.filename),
       node("p", "SHA-256"), node("code", job.digest));
     if (job.status === "pending") {
-      const decide = action => mutate(action, {project: job.project, id: job.id, filename: job.filename,
-        decision: job.decision, digest: job.digest});
+      const binding = {project: job.project, id: job.id, filename: job.filename,
+        decision: job.decision, digest: job.digest};
+      const decide = action => mutate(action, binding);
+      box.append(button("更改文件名", () => {
+        $("filename").value = job.filename.slice(0, -4);
+        $("renameForm").onsubmit = event => {
+          event.preventDefault();
+          mutate("rename", {...binding, name: $("filename").value});
+        };
+        $("renameDialog").showModal();
+      }));
       box.append(button("批准并保存", () => decide("approve"), "primary"),
         button("拒绝保存", () => decide("reject"), "danger"));
     }
@@ -224,21 +478,34 @@ async function refresh(scroll = false) {
       switchProject("");
       return refresh();
     }
-    const id = selected || next.jobs[0]?.id;
+    const wanted = selected || next.selected;
+    const id = next.jobs.some(job => job.id === wanted) ? wanted : next.jobs[0]?.id;
     const detail = id ? await api("detail", {id, project: next.project}) : null;
     if (turn !== sequence) return;
     const old = state;
+    if (old && old.agents.some(a => checked.has(a.id) &&
+        !next.agents.some(b => b.id === a.id && b.revision === a.revision))) {
+      checked.clear();
+      parent = null;
+      message("成员配置已更新，请核对后重新选择。草稿已保留。");
+    }
     state = next;
     project = next.project;
     selected = id;
     $("connection").textContent = "本机已连接";
     $("count").textContent = state.jobs.filter(j => j.status === "pending").length + " 待批准";
-    const rosterChanged = !old || JSON.stringify([old.projects, old.agents]) !== JSON.stringify([state.projects, state.agents]);
+    const rosterChanged = !old || JSON.stringify([old.projects, old.agents, old.plugins, old.recipes]) !==
+      JSON.stringify([state.projects, state.agents, state.plugins, state.recipes]);
     const historyChanged = !old || JSON.stringify(old.jobs) !== JSON.stringify(state.jobs);
-    if (rosterChanged) roster();
+    if (!old) showTab(tab);
+    if (rosterChanged || historyChanged) roster();
     if (rosterChanged || scroll || historyChanged) conversation(scroll);
-    const retryChanged = historyChanged && detail && ["failed", "interrupted", "canceled"].includes(detail.status);
-    if (rosterChanged || retryChanged || JSON.stringify(current) !== JSON.stringify(detail)) {
+    if (!old || scroll) {
+      document.querySelector('.job[aria-pressed="true"]')?.scrollIntoView({block: "nearest"});
+    }
+    if (historyChanged || current?.id !== detail?.id) deliveries();
+    const retryChanged = historyChanged && detail && !["saved", "pending"].includes(detail.status);
+    if (rosterChanged || retryChanged || (historyChanged && current?.batch === detail?.batch) || JSON.stringify(current) !== JSON.stringify(detail)) {
       if (current?.id !== detail?.id) $("paper").scrollTop = $("details").scrollTop = 0;
       current = detail;
       inspect(detail);
@@ -258,13 +525,18 @@ async function mutate(action, fields) {
   controls();
   try {
     const result = await api(action, fields);
+    if (action === "rename") $("renameDialog").close();
+    if (action === "recipe") {
+      $("bundleDialog").close();
+      if (result.filename) message("插件已在项目文件夹回读核对 · " + result.filename.slice(0, 12));
+    }
     if (action === "project") {
       $("projectDialog").close();
       switchProject(result.project);
     }
     if (action === "agent") {
       $("agentDialog").close();
-      if (!parent && checked.size < 4) checked.add(result.agent);
+      if (!parent && !transfer && checked.size < 4) checked.add(result.agent);
     }
     if (result.job) {
       selected = result.job;
@@ -285,10 +557,10 @@ async function mutate(action, fields) {
 
 function editAgent(agent) {
   if (busy) return;
-  editing = agent?.id;
+  editing = agent;
   $("agentTitle").textContent = editing ? "编辑 Agent" : "添加 Agent";
   $("agentName").value = agent?.name || "";
-  $("engine").replaceChildren(...Object.entries(state.engines).map(([key, item]) =>
+  $("engine").replaceChildren(...Object.entries(state.engines).filter(([key]) => key !== "text").map(([key, item]) =>
     new Option(item.label + (item.available ? "" : " · 未检测到 CLI"), key)));
   $("engine").value = agent?.engine || Object.keys(state.engines).find(key => state.engines[key].available);
   $("role").value = agent?.role || "";
@@ -309,17 +581,15 @@ $("newProject").onclick = () => {
 };
 $("newAgent").onclick = () => editAgent();
 for (const el of document.querySelectorAll("[data-close]")) el.onclick = () => el.closest("dialog").close();
-$("projects").onchange = () => {
-  switchProject($("projects").value);
-  refresh();
-};
+
 $("projectForm").onsubmit = e => {
   e.preventDefault();
   mutate("project", {name: $("projectName").value});
 };
 $("agentForm").onsubmit = e => {
   e.preventDefault();
-  const fields = {id: editing, name: $("agentName").value, engine: $("engine").value};
+  const fields = {id: editing?.id, revision: editing?.revision,
+    name: $("agentName").value, engine: $("engine").value};
   if (!$("settings").hidden) Object.assign(fields, {model: $("model").value, role: $("role").value});
   mutate("agent", fields);
 };
@@ -332,7 +602,8 @@ $("example").onclick = () => {
 $("compose").onsubmit = e => {
   e.preventDefault();
   if ($("send").disabled) return;
-  const fields = {agents: [...checked], prompt: $("prompt").value, parent};
+  const fields = {agents: [...checked], revisions: revisions(checked), prompt: $("prompt").value, parent,
+    transfer: transfer?.id, sourceDigest: transfer?.digest};
   const key = JSON.stringify(fields);
   if (request?.key !== key) request = {key, id: crypto.randomUUID()};
   mutate("dispatch", {...fields, request: request.id});
@@ -341,13 +612,28 @@ $("prompt").onkeydown = event => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") $("compose").requestSubmit();
 };
 function endReply() {
-  parent = null;
+  parent = transfer = null;
   roster();
   controls();
 }
 $("clear").onclick = endReply;
+$("transfer").onclick = () => {
+  if (!current || busy || current.status !== "saved") return;
+  parent = null;
+  transfer = {id: current.id, digest: current.digest};
+  checked.clear();
+  $("reply").firstElementChild.textContent = "转交 " + current.filename + " · 请勾选接收机器人";
+  $("clear").textContent = "取消转交";
+  showTab("tasks");
+  roster();
+  controls();
+  $("prompt").focus();
+};
 $("follow").onclick = () => {
   if (!current || busy) return;
+  transfer = null;
+  $("clear").textContent = "结束续聊";
+  showTab("tasks");
   parent = current.id;
   checked.clear();
   checked.add(current.agent);

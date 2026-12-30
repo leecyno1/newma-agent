@@ -5,6 +5,8 @@ import os
 import secrets
 import signal
 import sqlite3
+import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,7 +15,7 @@ from workspace import Workspace
 UI = Path(__file__).parent / "ui"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -52,12 +54,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {"error": "请使用终端中本次启动的完整链接重新打开。"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 256000 or self.headers.get_content_type() != "application/json":
+            if not 0 < size <= 1100000 or self.headers.get_content_type() != "application/json":
                 raise ValueError("请求格式或长度无效")
             data = json.loads(self.rfile.read(size).decode())
             if not isinstance(data, dict):
                 raise ValueError("请求格式无效")
             result = self.server.workspace.handle(data)
+            if data.get("action") == "state":
+                result.update(version=VERSION, desktop=self.server.desktop)
         except sqlite3.IntegrityError:
             return self.respond(409, {"error": "名称或请求已存在"})
         except (TypeError, KeyError, RecursionError, sqlite3.ProgrammingError,
@@ -73,7 +77,8 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = False
 
-    def __init__(self, workspace, port):
+    def __init__(self, workspace, port, desktop=False):
+        self.desktop = desktop
         super().__init__(("127.0.0.1", port), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.token = secrets.token_urlsafe(32)
@@ -83,6 +88,7 @@ class Server(ThreadingHTTPServer):
 def main():
     parser = argparse.ArgumentParser(description="Newma Agent")
     parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data", type=Path, default=Path.home() / ".local/share/newma-agent")
     args = parser.parse_args()
@@ -90,7 +96,13 @@ def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     workspace = Workspace(args.data.expanduser())
     try:
-        with Server(workspace, args.port) as server:
+        with Server(workspace, args.port, args.desktop) as server:
+            if args.desktop:
+                def watch_parent():
+                    sys.stdin.buffer.read(1)
+                    server.shutdown()
+
+                threading.Thread(target=watch_parent, daemon=True).start()
             print(f"http://{server.host}/#{server.token}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
