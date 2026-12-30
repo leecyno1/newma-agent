@@ -362,6 +362,9 @@ class PlatformTests(unittest.TestCase):
         self.assertIn("冲突", self.wait(second["id"])["error"])
         self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
         undo = self.call("restore", id=first["id"])["job"]
+        restored = self.call("state")["jobs"][0]
+        self.assertTrue(restored["restoring"])
+        self.assertEqual(restored["parent"], first["id"])
         self.assertEqual(self.file.read_bytes(), b"bravo\r\n")
         self.approve_edit(self.wait(undo))
         self.assertEqual(self.file.read_bytes(), b"alpha\r\n")

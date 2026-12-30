@@ -15,7 +15,7 @@ from workspace import Workspace
 UI = Path(__file__).parent / "ui"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -309,7 +309,8 @@ class Workspace:
                    for kind, (name, desc) in agents.PLUGINS.items()]
         jobs = self.rows("""SELECT id,agent,name,engine,model,substr(prompt,1,180) prompt,
                             batch,parent,retry_of,status,substr(output,1,280) preview,
-                            error,created,started,ended,filename,digest,decision,saved
+                            error,created,started,ended,filename,digest,decision,saved,
+                            parent IS NOT NULL AND EXISTS(SELECT 1 FROM edits WHERE job=jobs.id) AS restoring
                             FROM jobs WHERE project=? ORDER BY rowid DESC""", (project,))
         linked_path = self.rows("SELECT path FROM folders WHERE project=?", (project,))
         return dict(projects=projects, project=project, agents=roster, jobs=jobs, plugins=catalog,

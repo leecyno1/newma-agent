@@ -2,14 +2,14 @@
 
 把同一项任务交给几位 Agent，比较回复，再决定哪些内容可以写成文件。四栏工作台依次显示项目和成员、对话、结果全文、执行进度与交付审批。
 
-**v0.3.0** 面向 macOS 单机使用。桌面可直接打开已有文件夹，按成员分派文档，逐份批准写回。Mac 桌面和本机浏览器共用一套界面、Python 3.9+ 标准库服务（含 SQLite）和默认项目目录。桌面构建另需 Electron。使用已有数据库前请先阅读下方的升级与回退说明。
+**v0.3.1** 面向 macOS 单机使用。桌面可直接打开已有文件夹，按成员分派文档，逐份批准写回。Mac 桌面和本机浏览器共用一套界面、Python 3.9+ 标准库服务（含 SQLite）和默认项目目录。桌面构建另需 Electron。使用已有数据库前请先阅读下方的升级与回退说明。
 
 ## 启动
 
 在终端中执行以下命令。源码检出后即可运行。编译检查和离线测试可在断网时完成。
 
 ```sh
-git clone --branch v0.3.0 https://github.com/leecyno1/newma-agent.git
+git clone --branch v0.3.1 https://github.com/leecyno1/newma-agent.git
 cd newma-agent
 python3 -m compileall -q app
 python3 -m unittest discover -s tests -v

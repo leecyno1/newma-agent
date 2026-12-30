@@ -51,22 +51,32 @@ async function api(action, fields = {}) {
   return result;
 }
 
+function clearReview() {
+  clearTimeout(toastTimer);
+  $("toast").hidden = true;
+  $("comparison").hidden = true;
+  $("original").textContent = "";
+  $("details").replaceChildren();
+  $("output").textContent = $("source").textContent = "";
+  $("copy").hidden = $("resultActions").hidden = true;
+  current = null;
+}
+
 function switchProject(key) {
+  clearReview();
   drafts.set(project, $("prompt").value);
   project = key;
   sessionStorage.setItem("project", key);
-  state = selected = current = parent = request = transfer = null;
+  state = selected = parent = request = transfer = null;
   tab = "tasks";
   search = "";
-  $("folder").hidden = $("files").hidden = $("comparison").hidden = true;
-  $("original").textContent = "";
+  $("folder").hidden = $("files").hidden = true;
   $("title").textContent = "项目对话";
   $("count").textContent = "";
   showTab(tab);
   checked.clear();
   $("prompt").value = drafts.get(project) || "";
-  for (const id of ["agents", "history", "source", "output", "details", "files", "recent", "directory"]) $(id).replaceChildren();
-  $("copy").hidden = $("resultActions").hidden = true;
+  for (const id of ["agents", "history", "files", "recent", "directory"]) $(id).replaceChildren();
   controls();
 }
 
@@ -345,7 +355,7 @@ function conversation(scroll) {
   for (const job of [...state.jobs].reverse()) {
     if (job.batch !== batch) {
       batch = job.batch;
-      const prefix = job.retry_of ? "重试 · " : job.parent ? "续聊 · " : "";
+      const prefix = job.retry_of ? "重试 · " : job.parent && !job.restoring ? "续聊 · " : "";
       list.append(node("div", prefix + job.prompt + (job.prompt.length === 180 ? "…" : ""), "question"));
     }
     const card = button(null, () => choose(job.id), "job");
@@ -375,10 +385,7 @@ function choose(id) {
   showTab("tasks");
   roster();
   deliveries();
-  current = null;
-  $("details").replaceChildren();
-  $("output").textContent = $("source").textContent = "";
-  $("copy").hidden = $("resultActions").hidden = true;
+  clearReview();
   for (const el of document.querySelectorAll(".job")) {
     el.setAttribute("aria-pressed", el.dataset.id === id);
   }
@@ -570,6 +577,7 @@ async function mutate(action, fields) {
       if (!parent && !transfer && checked.size < 4) checked.add(result.agent);
     }
     if (result.job) {
+      clearReview();
       selected = result.job;
       if (action === "dispatch") {
         if (fields.assignments) $("editDialog").close();
@@ -779,7 +787,7 @@ $("read").onclick = async () => {
     $("output").textContent = data.content;
     message("磁盘内容与审批版本一致");
   } catch (error) {
-    message(error.message);
+    if (id === current?.id) message(error.message);
   }
 };
 controls();
